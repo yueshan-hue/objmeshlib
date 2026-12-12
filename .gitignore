@@ -1,0 +1,34 @@
+# ---- Gradle ----
+.gradle/
+build/
+
+# ---- 运行期本地数据（存档 / 日志 / 配置 / 截图，全部本地生成，勿入库）----
+run/
+runs/
+logs/
+
+# ---- 编译产物 ----
+out/
+bin/
+
+# ---- IDE ----
+.idea/
+*.iml
+*.launch
+.settings/
+.classpath
+.project
+.qoder/
+
+# 说明：保留 .vscode/launch.json（内含 Client / Data / Server 运行配置）
+
+# ---- 本机开发工具链里的临时物 ----
+.ref/tmp/
+.ref/srcjar/
+
+# ---- 系统 ----
+.DS_Store
+Thumbs.db
+
+# ---- 杂项 ----
+*.log

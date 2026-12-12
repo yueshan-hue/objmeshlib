@@ -1,0 +1,89 @@
+# ObjMeshLib
+
+面向 **NeoForge 1.21.1 / Minecraft 1.21.1 / Java 21** 的轻量底层 **OBJ / Blockbench `.bbmodel`**
+加载与渲染前置库（library mod，modId `objmeshlib`）。对外只暴露 `net.objmeshlib.api.*`，
+**自身不含任何 GUI**。
+
+- 解析：OBJ+MTL、Blockbench `.bbmodel`（含内嵌 base64 贴图自动解码注册）
+- 缓存：按 `ResourceLocation` 常驻 VBO，顶点/显存跨实例共享
+- 动画：本库自定义动画 JSON 的骨骼动画数学（OBJ 路径；**BBModel 动画当前版本未实现**）
+- 渲染：网格渲染器 + 物品/实体渲染辅助 + display 变换叠加 + 游戏内调试接口
+
+> **想把 ObjMeshLib 作为你模组的前置库？** 看 👉 **[接入教程](docs/接入教程.md)**
+
+---
+
+## 技术栈
+
+| 项 | 值 |
+|---|---|
+| Minecraft | 1.21.1 |
+| NeoForge | 21.1.265（`versionRange [21.1.0,)`） |
+| Java | 21 toolchain |
+| 构建插件 | ModDevGradle 2.0.144 |
+| 额外依赖 | 仅 `org.jetbrains:annotations`（JOML/Gson/Guava 由 NeoForge 传递提供） |
+
+---
+
+## 目录结构
+
+```
+.
+├── build.gradle / settings.gradle / gradle.properties   # ModDevGradle 单模块工程
+├── src/main/java/net/objmeshlib/
+│   ├── api/        # 对外稳定契约（mesh / anim / render / debug / math）
+│   └── internal/   # 实现细节（obj/bb 解析器、gpu、client 预览等），禁止被外部引用
+├── src/main/resources/
+│   ├── META-INF/neoforge.mods.toml
+│   └── assets/objmeshlib/        # 自带示例：beacon.obj/.mtl、animations/example/beacon.json、white.png
+├── docs/接入教程.md               # 使用方接入指南（含 FAQ）
+├── run-client.ps1 / run-server.ps1                     # 根目录启动脚本（薄包装 dev.ps1）
+├── runs/         # 客户端游戏目录（-PquickWorld 直连 runs/saves/<名>）
+└── .ref/         # 本机开发工具链（PowerShell 脚本 + mc 参考源码等），非运行时依赖
+```
+
+---
+
+## 构建与运行（本机）
+
+> 本仓库的 gradle 入口统一走 **`.ref/dev.ps1`**：它会设好本机专用环境
+> （`JAVA_HOME=E:\jdk21`、`GRADLE_USER_HOME=E:\gh2`、强制 `--offline`），
+> 绕开两个已知坑——D:\ 上损坏的 JDK `lib/ct.sym`、以及非 ASCII 用户目录下的 gradle worker `@argfile`。
+> 直接跑 `gradlew` 会中招。
+
+| 目的 | 命令 |
+|---|---|
+| 编译 | `.\.ref\dev.ps1 compileJava` |
+| 打库 jar（产物 `build/libs/objmeshlib-1.0.0.jar`） | `.\.ref\dev.ps1 jar` |
+| 起客户端（默认直连 `preview` 存档，无人值守复验预览） | `.\run-client.ps1` |
+| 起客户端（进主菜单自选存档） | `.\run-client.ps1 -World ''` |
+| 起服务端（`runs/server`，`--nogui`） | `.\run-server.ps1` |
+| 数据生成 | `.\.ref\dev.ps1 runData` |
+
+IDE 侧（`.vscode/launch.json`）另有 **Client / Data / Server** 三个运行配置，走 `devlaunch.Main + @argfile`，
+其中 Server 需先跑过 `prepareServerRun` 生成 `build/moddev/serverRun*` 参数文件（`run-server.ps1` 会自动触发）。
+
+**首次起服务端需人工同意 EULA**：`runServer` 会在 `runs/server/eula.txt` 生成 `eula=false` 并退出，
+需你手动改成 `eula=true`（这等于代表你接受 Mojang EULA，脚本不代签）。
+
+---
+
+## 开发期预览（自证工具）
+
+作为 mod 运行于 dev 环境时，会挂载 `/objpreview` 世界内预览命令：把磁盘上的 `.bbmodel` 或资源包里的
+网格直接画到玩家视线前，自动截帧 + 探针像素统计，方便核对模型是否正确上屏。详见
+[接入教程 §10](docs/接入教程.md)。这是作者自测工具，不影响库的正常对外行为。
+
+---
+
+## 已知限制
+
+- **BBModel 动画未实现**：`animations[].animators` 会被解析器忽略；BBModel 目前只出静态几何 + 贴图。
+  OBJ 路径的自定义动画 JSON 可用。
+- BBModel 的 `box_uv:true`（盒展开 UV）暂不支持，会 warn 并按面铺满整张图。
+
+---
+
+## 许可
+
+MIT（见 `src/main/resources/META-INF/neoforge.mods.toml`）。

@@ -1,0 +1,16 @@
+# ObjMeshLib sample material library.
+# 支持的键见 internal/obj/MtlParser：newmtl / Kd / Ks / Ns / d / Tr / map_Kd / map_Bump / double_sided。
+# 这里刻意不写 map_Kd：ObjRenderTypes 会回退到 objmeshlib:textures/white，
+# 用材质自身的 Kd 上色，方便直接看出分组是否正确。
+
+newmtl shell
+Kd 0.42 0.45 0.52
+Ks 0.10 0.10 0.10
+Ns 16
+d 1.0
+
+newmtl glow
+Kd 0.98 0.78 0.24
+Ks 0.30 0.24 0.08
+Ns 48
+double_sided true

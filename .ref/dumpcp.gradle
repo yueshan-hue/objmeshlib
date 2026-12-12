@@ -1,0 +1,14 @@
+// Init script: dump the main runtime classpath to .ref/tmp/cp.txt so that
+// headless probes can be compiled/run with plain javac, without touching build.gradle.
+projectsEvaluated {
+    def root = rootProject
+    root.tasks.register('dumpCp') {
+        doLast {
+            def out = new File(root.file('.ref/tmp'), 'cp.txt')
+            out.parentFile.mkdirs()
+            out.setText(root.sourceSets.main.runtimeClasspath.asPath, 'UTF-8')
+            println 'classpath entries: ' + root.sourceSets.main.runtimeClasspath.asPath.split(File.pathSeparator).length
+            println 'written: ' + out.absolutePath
+        }
+    }
+}

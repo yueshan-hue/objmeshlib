@@ -1,0 +1,95 @@
+// ObjMeshLib —— NeoForge 1.21.1 轻量 OBJ 加载 / 渲染数学 API 库
+// 使用 ModDevGradle (官方 NeoForge 推荐插件)，产物为一个供其他模组依赖的 library mod jar。
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.144'
+}
+
+version = mod_version
+group = 'net.objmeshlib'
+
+base {
+    archivesName = 'objmeshlib'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21) // MC 1.21.1 需要 Java 21
+    }
+    withSourcesJar()
+}
+
+repositories {
+    mavenCentral()
+}
+
+neoForge {
+    // NeoForge 版本，对应 Minecraft 1.21.1
+    version = project.neoforge_version
+
+    runs {
+        // 仅用于本库自带示例 / 单元测试性质的可视化验证
+        client {
+            client()
+            gameDirectory = project.file('runs')
+            // -PquickWorld=<存档目录名> 让 runClient 直连进世界，
+            // 配合 /objpreview snapauto 就能无人值守拿到渲染截图
+            if (project.hasProperty('quickWorld')) {
+                programArguments.addAll '--quickPlaySingleplayer', project.property('quickWorld')
+            }
+        }
+        data {
+            data()
+            programArguments.addAll '--mod', 'objmeshlib', '--all',
+                    '--output', file('src/generated/resources/').getAbsolutePath(),
+                    '--existing', file('src/main/resources/').getAbsolutePath()
+        }
+        // 开发期专用 dedicated server，游戏目录与客户端 runs（根）分开，避免服务端
+        // 的 eula/level/world 落进客户端存档树。--nogui 让日志直接打在终端，方便无人值守。
+        server {
+            server()
+            gameDirectory = project.file('runs/server')
+            programArguments.addAll '--nogui'
+        }
+    }
+
+    mods {
+        objmeshlib {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+sourceSets.main.resources {
+    srcDir 'src/generated/resources'
+}
+
+// neoforge.mods.toml 里的 ${mod_version} 必须在打包前展开，否则加载器会拿到字面量占位符
+processResources {
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand 'mod_version': project.mod_version
+    }
+}
+
+dependencies {
+    // 本库刻意不引入 Geckolib 等动画库：只使用 Java 21 / JOML / Gson / Guava
+    // （JOML、Gson、Guava 由 NeoForge 传递提供）
+    compileOnly 'org.jetbrains:annotations:24.1.0'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+jar {
+    manifest {
+        attributes([
+                'Specification-Title'    : 'objmeshlib',
+                'Specification-Vendor'   : 'objmeshlib',
+                'Specification-Version'  : project.mod_version,
+                'Implementation-Title'   : 'ObjMeshLib',
+                'Implementation-Version' : project.mod_version
+        ])
+    }
+}

@@ -1,0 +1,28 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "MIT"
+issueTrackerURL = ""
+
+[[mods]]
+modId = "objmeshlib"
+version = "${mod_version}"
+displayName = "ObjMeshLib"
+authors = "ObjMeshLib"
+description = '''
+Lightweight OBJ/MTL loading, mesh caching, custom bone animation and item-render math API for NeoForge 1.21.1.
+面向其他模组的底层 OBJ 库：解析、缓存 (VBO)、骨骼动画数学、物品渲染辅助与调试接口。不含任何 GUI。
+'''
+
+[[dependencies.objmeshlib]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.0,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.objmeshlib]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,)"
+ordering = "NONE"
+side = "BOTH"

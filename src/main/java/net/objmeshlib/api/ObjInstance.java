@@ -1,0 +1,435 @@
+package net.objmeshlib.api;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.resources.ResourceLocation;
+import net.objmeshlib.api.anim.AnimationPlayer;
+import net.objmeshlib.api.anim.AnimationResource;
+import net.objmeshlib.api.anim.SkeletonPose;
+import net.objmeshlib.api.debug.DebugTransform;
+import net.objmeshlib.api.debug.IDebugTransform;
+import net.objmeshlib.api.mesh.ObjBounds;
+import net.objmeshlib.api.mesh.ObjGeometry;
+import net.objmeshlib.api.render.ObjItemRenderHelper;
+import net.objmeshlib.api.render.ObjMeshRenderer;
+import net.objmeshlib.api.render.ObjRenderOptions;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.api.distmarker.OnlyIn;
+import org.jetbrains.annotations.Nullable;
+import org.joml.Matrix4f;
+
+/**
+ * 「一份正在显示的 OBJ 模型」= 网格 + 动画状态 + 渲染选项（使用方长期持有的对象）。
+ *
+ * <p>一个 {@code ObjInstance} 对应一个显示目标（一个物品栈、一个实体、一个手持模型），
+ * 内部持有自己的 {@link AnimationPlayer}，因此多个实例播放同一个动画资源互不干扰；
+ * 网格顶点与 VBO 则是按 {@link ResourceLocation} 共享的，不会随实例数量翻倍。
+ *
+ * <h2>典型循环</h2>
+ * <pre>{@code
+ * ObjInstance inst = ObjMeshLib.instance(OBJ, ANIM, "idle");
+ * inst.useDebugConfig("mymod:cannon");        // 可选：接入游戏内调试 UI
+ *
+ * // tick / render 前
+ * inst.update(deltaSeconds);
+ * // 渲染
+ * inst.render(poseStack, bufferSource, light, OverlayTexture.NO_OVERLAY);
+ * }</pre>
+ *
+ * <p>非线程安全：只在渲染线程（或自己的客户端 tick 里）使用。
+ */
+@OnlyIn(Dist.CLIENT)
+public final class ObjInstance {
+    private final ResourceLocation meshLocation;
+    @Nullable
+    private final ResourceLocation animationLocation;
+
+    private ObjRenderOptions options;
+    @Nullable
+    private String debugKey;
+    @Nullable
+    private IDebugTransform lastDebug;
+    @Nullable
+    private ObjRenderOptions debugBoundOptions;
+
+    @Nullable
+    private AnimationResource boundResource;
+    @Nullable
+    private AnimationPlayer player;
+
+    /** 记下当前动画名与时间，资源重载后自动接上，避免闪回绑定姿态。 */
+    @Nullable
+    private String clipName;
+    private float clipFade;
+    private float clipTime;
+    private float baseSpeed = 1.0F;
+    private float age;
+    private float interpolation = 1.0F;
+
+    @Nullable
+    private ObjGeometry cachedGeometry;
+
+    private ObjInstance(ResourceLocation meshLocation, @Nullable ResourceLocation animationLocation, ObjRenderOptions options) {
+        this.meshLocation = meshLocation;
+        this.animationLocation = animationLocation;
+        this.options = options;
+    }
+
+    public static ObjInstance of(ResourceLocation mesh) {
+        return new ObjInstance(mesh, null, ObjRenderOptions.DEFAULT);
+    }
+
+    public static ObjInstance of(ResourceLocation mesh, @Nullable ResourceLocation animation) {
+        return new ObjInstance(mesh, animation, ObjRenderOptions.DEFAULT);
+    }
+
+    public static ObjInstance of(ResourceLocation mesh, @Nullable ResourceLocation animation, ObjRenderOptions options) {
+        return new ObjInstance(mesh, animation, options == null ? ObjRenderOptions.DEFAULT : options);
+    }
+
+    // ------------------------------------------------------------------
+    // 资源
+    // ------------------------------------------------------------------
+
+    public ResourceLocation meshLocation() {
+        return this.meshLocation;
+    }
+
+    @Nullable
+    public ResourceLocation animationLocation() {
+        return this.animationLocation;
+    }
+
+    /** 取网格（未加载会触发一次现场解析）。可能为 {@code null}：文件缺失或解析失败。 */
+    @Nullable
+    public ObjGeometry geometry() {
+        if (this.cachedGeometry != null) {
+            return this.cachedGeometry;
+        }
+        this.cachedGeometry = ObjMeshLib.meshes().geometry(this.meshLocation);
+        return this.cachedGeometry;
+    }
+
+    /** 有可用网格（存在且非空）。 */
+    public boolean hasGeometry() {
+        ObjGeometry geometry = geometry();
+        return geometry != null && geometry.vertexCount() > 0;
+    }
+
+    /** 缓存失效（重载 / 主动 invalidate）后丢弃本地引用。 */
+    public void clearGeometryCache() {
+        this.cachedGeometry = null;
+    }
+
+    public ObjBounds bounds() {
+        ObjGeometry geometry = geometry();
+        return geometry == null ? ObjBounds.EMPTY : geometry.bounds();
+    }
+
+    // ------------------------------------------------------------------
+    // 动画
+    // ------------------------------------------------------------------
+
+    /**
+     * 当前播放器；动画资源换代（含首次加载完成）后会自动重建，
+     * 并把动画名与时间点接回去。
+     */
+    public AnimationPlayer player() {
+        AnimationResource resource = this.animationLocation == null
+                ? null
+                : ObjMeshLib.meshes().animation(this.animationLocation);
+        if (this.player != null && resource == this.boundResource) {
+            return this.player;
+        }
+        AnimationPlayer next = AnimationPlayer.of(resource);
+        next.setSpeed(this.baseSpeed);
+        if (this.clipName != null) {
+            next.play(this.clipName, 0.0F);
+        }
+        if (this.clipTime > 0.0F) {
+            next.setTime(this.clipTime);
+        }
+        this.player = next;
+        this.boundResource = resource;
+        return next;
+    }
+
+    /** 当前姿态（已 {@code update}）。没有动画资源时是只含 root 的静态姿态。 */
+    public SkeletonPose pose() {
+        return player().pose();
+    }
+
+    /** 帧内插值比例，0..1；由 {@link #setInterpolation(float)} 决定用哪一帧姿态。 */
+    public SkeletonPose poseInterpolated() {
+        return this.interpolation >= 0.999F ? pose() : player().poseInterpolated(this.interpolation);
+    }
+
+    public ObjInstance setInterpolation(float partial) {
+        this.interpolation = Math.clamp(partial, 0.0F, 1.0F);
+        return this;
+    }
+
+    /** 播放动画；{@code null} 表示停止并回到绑定姿态。 */
+    public ObjInstance play(@Nullable String clip) {
+        return play(clip, 0.0F);
+    }
+
+    /**
+     * @param fadeSeconds 淡入秒数，0 即硬切
+     */
+    public ObjInstance play(@Nullable String clip, float fadeSeconds) {
+        this.clipName = clip;
+        this.clipFade = fadeSeconds;
+        this.clipTime = 0.0F;
+        player().play(clip, fadeSeconds);
+        return this;
+    }
+
+    public ObjInstance stop() {
+        this.clipName = null;
+        this.clipTime = 0.0F;
+        player().stop();
+        return this;
+    }
+
+    /** 资源还没加载时，动画名先记下来，加载完成后由 {@link #player()} 补播。 */
+    @Nullable
+    public String currentClip() {
+        return this.clipName;
+    }
+
+    public ObjInstance setSpeed(float speed) {
+        this.baseSpeed = speed <= 0.0F ? 1.0F : speed;
+        if (this.player != null) {
+            this.player.setSpeed(this.baseSpeed);
+        }
+        return this;
+    }
+
+    public float speed() {
+        return this.baseSpeed;
+    }
+
+    public ObjInstance pause() {
+        player().pause();
+        return this;
+    }
+
+    public ObjInstance resume() {
+        player().resume();
+        return this;
+    }
+
+    public ObjInstance setTime(float seconds) {
+        this.clipTime = seconds;
+        player().setTime(seconds);
+        return this;
+    }
+
+    /** 当前动画时间（秒）。 */
+    public float animationTime() {
+        return this.player == null ? this.clipTime : this.player.time();
+    }
+
+    /** 实例存活总时长（秒），可用于外部自定效果。 */
+    public float age() {
+        return this.age;
+    }
+
+    /**
+     * 推进动画。若绑定了调试配置且其中冻结了时间，则本帧直接采用那个时间。
+     *
+     * @param deltaSeconds 距上一帧的秒数
+     */
+    public void update(float deltaSeconds) {
+        AnimationPlayer player = player();
+        IDebugTransform debug = this.debugTransformOrNull();
+        if (debug != null) {
+            float speedOverride = debug.animationSpeedOverride();
+            player.setSpeed(speedOverride > 0.0F ? speedOverride : this.baseSpeed);
+            float frozen = debug.animationTimeOverride();
+            if (!Float.isNaN(frozen)) {
+                player.setTime(frozen);
+                this.clipTime = frozen;
+                this.age = frozen;
+                return;
+            }
+        }
+        player.update(deltaSeconds);
+        this.clipTime = player.time();
+        this.age += deltaSeconds;
+    }
+
+    /** 按一个 tick（0.05 秒）推进，适合 {@code ClientTickEvent} 驱动。 */
+    public void tick() {
+        update(0.05F);
+    }
+
+    /** 某根骨骼的模型矩阵（供外部自己做数学，例如把局部坐标换算到世界）。 */
+    public Matrix4f boneMatrix(String boneName, Matrix4f dest) {
+        return poseInterpolated().modelMatrix(boneName, dest);
+    }
+
+    // ------------------------------------------------------------------
+    // 渲染选项与调试
+    // ------------------------------------------------------------------
+
+    public ObjRenderOptions options() {
+        return this.options;
+    }
+
+    /** 换渲染选项（会连带丢弃已绑定的调试选项缓存）。 */
+    public ObjInstance withOptions(ObjRenderOptions options) {
+        this.options = options == null ? ObjRenderOptions.DEFAULT : options;
+        this.debugBoundOptions = null;
+        return this;
+    }
+
+    /** 直接用外部实现（自己的 UI 每帧供给）。传 {@code null} 取消。 */
+    public ObjInstance withDebugTransform(@Nullable IDebugTransform transform) {
+        this.debugKey = null;
+        this.lastDebug = transform;
+        this.options = this.options.withDebugTransform(transform);
+        this.debugBoundOptions = null;
+        return this;
+    }
+
+    /**
+     * 绑定一份持久化调试配置（需求 5 的推荐用法）。
+     * 之后外部 UI 只需改 {@code ObjMeshLib.debug().getOrCreate(key)}，本实例下一帧就生效。
+     */
+    public ObjInstance useDebugConfig(String key) {
+        this.debugKey = key;
+        this.lastDebug = null;
+        this.debugBoundOptions = null;
+        return this;
+    }
+
+    public ObjInstance useDebugConfig(ResourceLocation key) {
+        return useDebugConfig(key.toString());
+    }
+
+    @Nullable
+    public String debugKey() {
+        return this.debugKey;
+    }
+
+    /** 拿到可写的调试变换（同时把 {@link #debugKey()} 置好，便于 UI 直接改数值）。 */
+    public DebugTransform debugTransformForUi() {
+        String key = this.debugKey == null ? this.meshLocation.toString() : this.debugKey;
+        this.debugKey = key;
+        return ObjMeshLib.debug().getOrCreate(key);
+    }
+
+    @Nullable
+    private IDebugTransform debugTransformOrNull() {
+        String key = this.debugKey;
+        return key == null ? this.options.debugTransform() : ObjMeshLib.debug().resolve(key);
+    }
+
+    /** 每帧渲染前合成真正生效的选项：调试配置优先于 {@link #options()} 里静态挂的那份。 */
+    private ObjRenderOptions effectiveOptions(@Nullable ObjRenderOptions override) {
+        ObjRenderOptions base = override == null ? this.options : override;
+        String key = this.debugKey;
+        if (key == null) {
+            return base;
+        }
+        IDebugTransform transform = ObjMeshLib.debug().resolve(key);
+        if (transform == this.lastDebug && this.debugBoundOptions != null) {
+            return this.debugBoundOptions;
+        }
+        this.lastDebug = transform;
+        this.debugBoundOptions = base.withDebugTransform(transform);
+        return this.debugBoundOptions;
+    }
+
+    // ------------------------------------------------------------------
+    // 渲染
+    // ------------------------------------------------------------------
+
+    /** 用实例自身选项渲染（世界 / 手持 / GUI 皆可，只要调用方已经把 PoseStack 摆好）。 */
+    public void render(PoseStack poseStack, MultiBufferSource buffers, int light, int overlay) {
+        render(poseStack, buffers, light, overlay, null);
+    }
+
+    /** 用一份临时选项覆盖（例如高亮时换 resolver）。 */
+    public void render(
+            PoseStack poseStack,
+            MultiBufferSource buffers,
+            int light,
+            int overlay,
+            @Nullable ObjRenderOptions override
+    ) {
+        ObjGeometry geometry = geometry();
+        if (geometry == null || geometry.vertexCount() == 0) {
+            return;
+        }
+        ObjMeshLib.renderer().render(geometry, poseInterpolated(), poseStack, buffers, light, overlay,
+                effectiveOptions(override));
+    }
+
+    /** 便捷重载：先推进动画再画，适合「每个 tick 更新一次 + 每帧渲染」的常规做法。 */
+    public void tickAndRender(
+            float deltaSeconds,
+            PoseStack poseStack,
+            MultiBufferSource buffers,
+            int light,
+            int overlay
+    ) {
+        update(deltaSeconds);
+        render(poseStack, buffers, light, overlay);
+    }
+
+    /**
+     * 走完整的物品链：display 变换 → 居中 → 动画 → 提交。
+     *
+     * <p>只适用于「自己接管渲染时机」。在 {@code renderByItem} 内部要用
+     * {@link #renderAsItemInItemRenderer}，否则会重复叠加相机变换。
+     *
+     * @param stack  当前物品栈，用于从原版 {@code ItemRenderer} 反查 display 变换
+     * @param owner  持物者，可为 {@code null}
+     */
+    public void renderAsItem(
+            net.minecraft.world.item.ItemStack stack,
+            net.minecraft.world.item.ItemDisplayContext ctx,
+            @Nullable net.minecraft.world.entity.LivingEntity owner,
+            PoseStack poseStack,
+            MultiBufferSource buffers,
+            int light,
+            int overlay
+    ) {
+        renderAsItem(stack, ctx, owner, poseStack, buffers, light, overlay, null);
+    }
+
+    public void renderAsItem(
+            net.minecraft.world.item.ItemStack stack,
+            net.minecraft.world.item.ItemDisplayContext ctx,
+            @Nullable net.minecraft.world.entity.LivingEntity owner,
+            PoseStack poseStack,
+            MultiBufferSource buffers,
+            int light,
+            int overlay,
+            @Nullable ObjRenderOptions override
+    ) {
+        ObjGeometry geometry = geometry();
+        if (geometry == null || geometry.vertexCount() == 0) {
+            return;
+        }
+        ObjItemRenderHelper.Context context = ObjMeshLib.itemHelper().contextFor(stack, ctx, owner);
+        ObjMeshLib.itemHelper().renderItem(geometry, poseInterpolated(), context, ctx, poseStack, buffers,
+                light, overlay, effectiveOptions(override));
+    }
+
+    /**
+     * 在 {@code BlockEntityWithoutLevelRenderer#renderByItem} 内部使用：
+     * 原版已经应用过相机/display 变换与 {@code -0.5} 位移，这里只叠加动画与调试变换。
+     */
+    public void renderAsItemInItemRenderer(
+            PoseStack poseStack,
+            MultiBufferSource buffers,
+            int light,
+            int overlay
+    ) {
+        render(poseStack, buffers, light, overlay, null);
+    }
+}
