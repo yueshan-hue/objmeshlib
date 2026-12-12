@@ -22,9 +22,15 @@ bin/
 
 # 说明：保留 .vscode/launch.json（内含 Client / Data / Server 运行配置）
 
-# ---- 本机开发工具链里的临时物 ----
-.ref/tmp/
+# ---- 本机开发工具链（.ref）：只保留辅助 .ps1 脚本，其余不入库 ----
+# mc/ = 反编译的 Minecraft 原版参考源码（版权）；srcjar/ = 源 jar（版权 + 体积）；
+# pngcheck/ = 外部工具；probe/、tmp/、*.out = 探测/临时产物。
+.ref/mc/
 .ref/srcjar/
+.ref/pngcheck/
+.ref/probe/
+.ref/tmp/
+.ref/*.out
 
 # ---- 系统 ----
 .DS_Store
