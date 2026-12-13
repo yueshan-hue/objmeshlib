@@ -1,6 +1,7 @@
 package net.objmeshlib.internal.client.preview;
 
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.NativeImage;
@@ -31,6 +32,10 @@ import net.neoforged.api.distmarker.OnlyIn;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.objmeshlib.api.ObjMeshLib;
 import net.objmeshlib.api.ObjParseOptions;
+import net.objmeshlib.api.anim.AnimationClip;
+import net.objmeshlib.api.anim.AnimationPlayer;
+import net.objmeshlib.api.anim.AnimationResource;
+import net.objmeshlib.api.anim.SkeletonPose;
 import net.objmeshlib.api.debug.DebugTransform;
 import net.objmeshlib.api.math.ObjMath;
 import net.objmeshlib.api.mesh.ObjBounds;
@@ -43,6 +48,9 @@ import net.objmeshlib.api.render.ObjRenderTypes;
 import net.objmeshlib.internal.Bootstrap;
 import net.objmeshlib.internal.MeshManagerImpl;
 import net.objmeshlib.internal.bb.BbModelParser;
+import net.objmeshlib.internal.bb.BbTextureStore;
+import net.objmeshlib.internal.bb.GeoJsonParser;
+import net.objmeshlib.internal.bb.JavaModelParser;
 import net.objmeshlib.internal.util.ObjLog;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Quaternionf;
@@ -155,6 +163,26 @@ public final class ModelPreview {
     /** 探针的免深度图层缓存；键见 {@link #probeEntity}。 */
     private final Map<String, RenderType> probeLayers = new LinkedHashMap<>();
 
+    // 内嵌动画（.bbmodel 的 animations[]）：预览工具本来就是来看「动没动对」的，默认自动播
+    private boolean animate = true;
+    private float animSpeed = 1.0F;
+    /** NaN = 自由播放；否则每帧钉在这个秒数（定格拖时间轴）。 */
+    private float animTime = Float.NaN;
+    @Nullable
+    private String clipName;                         // null = 剪辑表里的第一个
+    @Nullable
+    private AnimationPlayer player;
+    @Nullable
+    private AnimationResource playerResource;
+    @Nullable
+    private SkeletonPose activePose;
+    /**
+     * 待执行的定格扫帧序列（秒）。每到一个时间点就把时间轴钉那儿截一帧，
+     * 一趟启动能出整条曲线的证据；也可以直接写进状态文件的 {@code animSweep}
+     * 让客户端自己跑完（离线复验用的就是这条路）。
+     */
+    private final List<Float> sweepTimes = new ArrayList<>();
+
     private ModelPreview() {
     }
 
@@ -167,8 +195,13 @@ public final class ModelPreview {
         if (!Files.isRegularFile(file)) {
             return fail("文件不存在：" + file);
         }
-        if (!file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".bbmodel")) {
-            return fail("磁盘直读只支持 .bbmodel；OBJ 请放进资源包后用 /objpreview mesh <资源id>");
+        String ext = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (!ext.endsWith(".bbmodel") && !ext.endsWith(".geo.json") && !ext.endsWith(".json")) {
+            return fail("磁盘直读支持 .bbmodel / .geo.json / .json（java model）；OBJ 请放进资源包后用 /objpreview mesh <资源id>");
+        }
+        // .json 排除非模型文件（动画等）——先检查文件头是否含 "elements" 或 "minecraft:geometry"
+        if (ext.endsWith(".json") && !ext.endsWith(".geo.json") && !looksLikeModelJson(file)) {
+            return fail("该 .json 不是 java model（缺少 elements 数组）：" + file.getFileName());
         }
         this.currentFile = file;
         this.visible = true;
@@ -203,7 +236,7 @@ public final class ModelPreview {
         return "已重载 " + this.shown + "：" + this.geometry + (note.isEmpty() ? "" : "（" + note + "）");
     }
 
-    /** 扫描目录，把所有 {@code .bbmodel} 收进候选列表。 */
+    /** 扫描目录，把所有 .bbmodel / .geo.json / java model .json 收进候选列表。 */
     public String scan(Path dir) {
         if (!Files.isDirectory(dir)) {
             return fail("目录不存在：" + dir);
@@ -218,8 +251,14 @@ public final class ModelPreview {
             Files.walkFileTree(dir, EnumSet.noneOf(FileVisitOption.class), 8, new SimpleFileVisitor<Path>() {
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    if (file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".bbmodel")) {
+                    String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+                    if (name.endsWith(".bbmodel") || name.endsWith(".geo.json")) {
                         found.add(file);
+                    } else if (name.endsWith(".json") && !name.endsWith(".geo.json")) {
+                        // 只收模型 json（含 "elements"），跳过 preview.png 等无关文件
+                        if (looksLikeModelJson(file)) {
+                            found.add(file);
+                        }
                     }
                     return FileVisitResult.CONTINUE;
                 }
@@ -238,7 +277,7 @@ public final class ModelPreview {
         this.queueIndex = this.queue.isEmpty() ? -1 : 0;
         save();
         if (this.queue.isEmpty()) {
-            return "目录里没有 .bbmodel：" + dir;
+            return "目录里没有模型文件：" + dir;
         }
         return "候选 " + this.queue.size() + " 个（" + dir + "）；/objpreview show 看第 1 个，next / prev 翻页";
     }
@@ -442,10 +481,198 @@ public final class ModelPreview {
         return "翻转 UV 的 V 轴 " + toggle(this.flipV) + " → 重解析中…";
     }
 
+    /** 双面（关背面剔除）开关。 */
     public String setDoubleSided(@Nullable Boolean value) {
         this.doubleSided = value == null ? !this.doubleSided : value;
         save();
         return "双面（关背面剔除）" + toggle(this.doubleSided) + " → 重解析中…";
+    }
+
+    // ------------------------------------------------------------------
+    // 内嵌动画（/objpreview anim）
+    // ------------------------------------------------------------------
+
+    /** 开 / 关内嵌动画播放；关掉等于回到绑定姿态（静态几何）。 */
+    public String setAnimate(boolean on) {
+        this.animate = on;
+        if (!on) {
+            resetPlayer();
+        }
+        save();
+        return "内嵌动画 " + toggle(on) + (on ? describeAnimation() : "");
+    }
+
+    public String toggleAnimate() {
+        return setAnimate(!this.animate);
+    }
+
+    /** 播放速率倍率（0.25 = 慢放四倍，便于逐帧比对）。 */
+    public String setAnimSpeed(float speed) {
+        if (speed <= 0.0F) {
+            throw new IllegalArgumentException("速率得大于 0，收到 " + speed);
+        }
+        this.animSpeed = speed;
+        if (this.player != null) {
+            this.player.setSpeed(speed);
+        }
+        save();
+        return "动画速率 " + round(speed, 3) + "×";
+    }
+
+    /** 定格到某一秒；传负数恢复自由播放。 */
+    public String setAnimTime(float seconds) {
+        this.animTime = seconds < 0.0F ? Float.NaN : seconds;
+        if (!Float.isNaN(this.animTime) && this.player != null) {
+            this.player.setTime(this.animTime);
+        }
+        save();
+        return Float.isNaN(this.animTime) ? "动画时间：自由播放" : "动画定格在 " + round(this.animTime, 3) + " 秒";
+    }
+
+    /** 当前动画时间（秒）；没在播返回 NaN。 */
+    public float animTimeNow() {
+        return this.player == null ? this.animTime : this.player.time();
+    }
+
+    /** 切到指定剪辑；传 {@code null} 回到第一个。 */
+    public String setClip(@Nullable String name) {
+        ObjGeometry geometry = this.geometry;
+        AnimationResource resource = geometry == null ? null : geometry.embeddedAnimation();
+        if (name != null && (resource == null || resource.clip(name) == null)) {
+            return "!没有剪辑 " + name + "：" + clipListText();
+        }
+        this.clipName = name;
+        this.animTime = Float.NaN;
+        resetPlayer();          // 下一帧由 updateAnimation 重建播放器并接上
+        save();
+        return "动画剪辑 → " + (name == null ? "（第一个）" : name) + describeAnimation();
+    }
+
+    /** 列出当前模型的所有剪辑（名字 / 时长 / 循环 / 轨道数）。 */
+    public String listClips() {
+        ObjGeometry geometry = this.geometry;
+        AnimationResource resource = geometry == null ? null : geometry.embeddedAnimation();
+        if (resource == null || resource.clips().isEmpty()) {
+            return "!当前模型没有内嵌动画（只有 .bbmodel 的 animations[] 会产出剪辑）";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("骨骼 ").append(resource.skeleton().boneCount()).append(" 根，剪辑 ")
+                .append(resource.clips().size()).append(" 个：");
+        for (AnimationClip clip : resource.clipsOrdered()) {
+            sb.append('\n').append("  ").append(clip.name())
+                    .append("  ").append(round(clip.durationSeconds(), 2)).append("s")
+                    .append(clip.loop() ? " 循环" : " 单次")
+                    .append("  轨道 ").append(clip.tracks().size());
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 排一组定格时间，逐个截帧。空列表等于取消。
+     *
+     * @param seconds 要定格的秒数，按给定顺序执行
+     */
+    public String scheduleSweep(List<Float> seconds) {
+        this.sweepTimes.clear();
+        for (Float value : seconds) {
+            if (value == null) {
+                continue;
+            }
+            float t = value;
+            if (Float.isNaN(t) || t < 0.0F) {
+                throw new IllegalArgumentException("扫帧秒数得是不小于 0 的数，收到 " + value);
+            }
+            this.sweepTimes.add(t);
+        }
+        if (this.sweepTimes.isEmpty()) {
+            save();
+            return "已取消扫帧";
+        }
+        if (this.geometry == null || this.geometry.embeddedAnimation() == null
+                || this.geometry.embeddedAnimation().clips().isEmpty()) {
+            this.sweepTimes.clear();
+            return fail("当前模型没有内嵌动画，扫出来的每一帧都是静态绑定：/objpreview clips 先确认");
+        }
+        if (!this.animate) {
+            this.animate = true;
+        }
+        float start = this.sweepTimes.get(0);
+        advanceSweep();
+        return "已排扫帧 " + (this.sweepTimes.size() + 1) + " 张（起始 " + round(start, 3)
+                + "s，每张隔 " + this.snapDelay + " 帧）";
+    }
+
+    /** 取出下一个扫帧时间点并定格过去；队列空返回 false。 */
+    private boolean advanceSweep() {
+        if (this.sweepTimes.isEmpty()) {
+            save();
+            return false;
+        }
+        this.animTime = this.sweepTimes.remove(0);
+        // 播放器可能还没建起来（装载当帧），updateAnimation 会自己按 animTime 对齐
+        this.snapCountdown = this.snapDelay;
+        save();
+        return true;
+    }
+
+    private float firstSweepTime() {
+        return this.sweepTimes.isEmpty() ? this.animTime : this.sweepTimes.get(0);
+    }
+
+    private void resetPlayer() {
+        this.player = null;
+        this.playerResource = null;
+        this.activePose = null;
+    }
+
+    private String describeAnimation() {
+        ObjGeometry geometry = this.geometry;
+        AnimationResource resource = geometry == null ? null : geometry.embeddedAnimation();
+        if (resource == null || resource.clips().isEmpty()) {
+            return "（当前模型无内嵌动画）";
+        }
+        return "（骨骼 " + resource.skeleton().boneCount() + " 根 / 剪辑 " + resource.clips().size()
+                + " 个，/objpreview clips 查看）";
+    }
+
+    private String clipListText() {
+        ObjGeometry geometry = this.geometry;
+        AnimationResource resource = geometry == null ? null : geometry.embeddedAnimation();
+        if (resource == null || resource.clips().isEmpty()) {
+            return "当前模型没有内嵌动画";
+        }
+        return "可选 " + resource.clipNames();
+    }
+
+    /**
+     * 每帧算一次姿态：有内嵌动画且开关开着就推进（或钉在 {@link #animTime}），否则返回
+     * {@code null} 让渲染器走静态绑定。
+     */
+    @Nullable
+    private SkeletonPose updateAnimation(ObjGeometry geometry, float delta) {
+        AnimationResource resource = geometry.embeddedAnimation();
+        if (!this.animate || resource == null || resource.clips().isEmpty()) {
+            resetPlayer();
+            return null;
+        }
+        AnimationPlayer player = this.player;
+        if (player == null || this.playerResource != resource) {
+            player = AnimationPlayer.of(resource);
+            player.setSpeed(this.animSpeed);
+            String wanted = this.clipName != null && resource.clip(this.clipName) != null
+                    ? this.clipName
+                    : resource.clipsOrdered().iterator().next().name();
+            player.play(wanted, 0.0F);
+            this.player = player;
+            this.playerResource = resource;
+        }
+        if (Float.isNaN(this.animTime)) {
+            player.update(Math.min(delta, 0.5F));
+        } else {
+            player.setTime(this.animTime);
+        }
+        this.activePose = player.pose();
+        return this.activePose;
     }
 
     /** 一页状态，便于确认自己现在把开关拨到哪儿了。 */
@@ -470,6 +697,18 @@ public final class ModelPreview {
         sb.append(" · 对中 ").append(this.alignMode)
                 .append(" · 包围盒 ").append(toggle(this.showBox))
                 .append(" · 自转 ").append(this.spin ? round(this.spinSpeed, 1) + "°/s" : "关");
+        sb.append('\n');
+        sb.append("动画：").append(toggle(this.animate));
+        if (this.player != null) {
+            sb.append(" · 当前 ").append(this.player.currentClipName())
+                    .append(" @").append(round(this.player.time(), 2)).append("s")
+                    .append(this.player.isFinished() ? "（已定格）" : "");
+        }
+        sb.append(" · 速率 ").append(round(this.animSpeed, 3)).append("×")
+                .append(Float.isNaN(this.animTime) ? " · 时间轴自由" : " · 定格 " + round(this.animTime, 3) + "s")
+                .append(this.sweepTimes.isEmpty() ? "" : " · 待扫帧 " + (this.sweepTimes.size() + 1)
+                        + " 张，下一个 " + round(firstSweepTime(), 3) + "s")
+                .append(" · ").append(clipListText());
         sb.append('\n');
         sb.append("解析：scale ").append(round(this.parseScale, 5))
                 .append(" 镜像Z ").append(toggle(this.mirrorZ))
@@ -612,7 +851,9 @@ public final class ModelPreview {
                 .gpuBuffers(this.gpu)
                 .useMaterialColor(true)
                 .build();
-        ObjMeshLib.renderer().render(geometry, null, poseStack, buffers,
+        // 内嵌动画：拿得到姿态就传姿态（分组按骨骼名取相对矩阵），否则传 null 走静态绑定
+        SkeletonPose pose = updateAnimation(geometry, delta);
+        ObjMeshLib.renderer().render(geometry, pose, poseStack, buffers,
                 ObjMeshRenderer.FULL_BRIGHT_LIGHT, OverlayTexture.NO_OVERLAY, options);
 
         if (this.showBox) {
@@ -677,6 +918,8 @@ public final class ModelPreview {
         } catch (RuntimeException | Error e) {
             ObjLog.warn("预览截帧排队失败：{}", e.toString());
         }
+        // 扫帧：这张落盘后立刻定格下一个时间点，一趟启动就能出整条曲线
+        advanceSweep();
     }
 
     /** 渲染线程、帧末：把主渲染目标抠成 PNG；写盘丢给 io 线程，别卡帧。 */
@@ -698,10 +941,14 @@ public final class ModelPreview {
             return;
         }
         boolean wantReport = this.probe;
+        // 截帧时把动画名与时间一起记进日志，逐帧比对时才能把 PNG 对回某一秒
+        String animLabel = this.player == null
+                ? (this.animate ? "无内嵌动画" : "动画关")
+                : this.player.currentClipName() + "@" + round(this.player.time(), 3) + "s";
         Util.ioPool().execute(() -> {
             try {
                 image.writeToFile(file);
-                ObjLog.info("预览已截帧：{}（{}x{}）", file, image.getWidth(), image.getHeight());
+                ObjLog.info("预览已截帧：{}（{}x{}）动画 {}", file, image.getWidth(), image.getHeight(), animLabel);
                 if (wantReport) {
                     ObjLog.info("预览探针像素：{}", probePixelReport(image));
                 }
@@ -1140,7 +1387,7 @@ public final class ModelPreview {
     private void drawSolidPass(
             ObjGeometry geometry, PoseStack poseStack, MultiBufferSource.BufferSource buffers, RenderType type, int tint
     ) {
-        ObjMeshLib.renderer().renderSingleLayer(geometry, null, poseStack, buffers,
+        ObjMeshLib.renderer().renderSingleLayer(geometry, this.activePose, poseStack, buffers,
                 ObjMeshRenderer.FULL_BRIGHT_LIGHT, OverlayTexture.NO_OVERLAY, type,
                 ObjRenderOptions.builder().gpuBuffers(false).useMaterialColor(true).tint(tint).build());
     }
@@ -1155,7 +1402,7 @@ public final class ModelPreview {
         ByteBufferBuilder storage = new ByteBufferBuilder(type.bufferSize());
         try {
             BufferBuilder bb = new BufferBuilder(storage, VertexFormat.Mode.QUADS, DefaultVertexFormat.NEW_ENTITY);
-            ObjMeshLib.renderer().renderSingleLayer(geometry, null, poseStack, ignored -> bb,
+            ObjMeshLib.renderer().renderSingleLayer(geometry, this.activePose, poseStack, ignored -> bb,
                     ObjMeshRenderer.FULL_BRIGHT_LIGHT, OverlayTexture.NO_OVERLAY, type,
                     ObjRenderOptions.builder().gpuBuffers(false).useMaterialColor(true).tint(tint).build());
             MeshData mesh = bb.build();
@@ -1234,7 +1481,7 @@ public final class ModelPreview {
                 });
                 ObjLog.info("预览已解析 {}：顶点 {}，三角 {}，分组 {}", this.currentFile,
                         parsed.vertexCount(), parsed.triangleCount(), parsed.groups().size());
-                if (this.snapOnLoad) {
+                if (this.snapOnLoad && !advanceSweep()) {
                     this.snapCountdown = this.snapDelay;
                 }
                 return parsed.groups().isEmpty() ? "没解析出任何分组，检查元素是否被隐藏" : "";
@@ -1254,9 +1501,98 @@ public final class ModelPreview {
 
     private ObjGeometry parseFile(Path file) throws IOException {
         ResourceLocation id = devId(file);
-        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-            // 用管理器那份登记表，解出来的内嵌 PNG 字节才会跟着缓存一起跨重载存活
-            return new BbModelParser(manager().bbTextures()).parse(id, reader, parseOptions());
+        String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        BbTextureStore store = manager().bbTextures();
+        // 注册同目录的 PNG 贴图（如果有）
+        ResourceLocation texId = findAndRegisterTexture(file, store);
+        // bbmodel / geo.json / java model 已经使用 Minecraft 同构坐标系，不需要 Z 镜像
+        ObjParseOptions opts = parseOptionsFor(name);
+
+        if (name.endsWith(".bbmodel")) {
+            try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                return new BbModelParser(store).parse(id, reader, opts);
+            }
+        } else if (name.endsWith(".geo.json")) {
+            GeoJsonParser.GeoTextureResolver resolver = texId != null ? (identifier, dir) -> texId : null;
+            GeoJsonParser parser = new GeoJsonParser(resolver);
+            try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                return parser.parse(id, reader, opts);
+            }
+        } else {
+            // java model .json
+            JavaModelParser.TextureLookup lookup = texId != null ? path -> texId : null;
+            JavaModelParser parser = new JavaModelParser(lookup);
+            try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                return parser.parse(id, reader, opts);
+            }
+        }
+    }
+
+    /**
+     * 根据文件格式返回解析选项。
+     * <p>bbmodel / geo.json / java model 三个格式本身就和 Minecraft 使用同一套坐标与 UV 约定
+     * （Y-up、Z 向南、纹理左上角为原点、V 轴向下增加），既不需要镜像 Z，也不需要翻 V；
+     * {@code mirrorZ} / {@code flipV} 只对 OBJ 这类 OpenGL 约定（前 = +Z、V 向上）有意义。
+     * 若沿用 {@code flipV=true}，会把 Blockbench 顶原点的 V 再翻一次，导致贴图上下颠倒的
+     * 「错位」假象——这也是 UV 表修好之后仍然错位的根因。
+     */
+    private ObjParseOptions parseOptionsFor(String fileName) {
+        boolean isBbFormat = fileName.endsWith(".bbmodel") || fileName.endsWith(".geo.json") || fileName.endsWith(".json");
+        return ObjParseOptions.builder()
+                .scale(this.parseScale)
+                .convertToMinecraftSpace(isBbFormat ? false : this.mirrorZ)
+                .flipUvV(isBbFormat ? false : this.flipV)
+                .doubleSided(this.doubleSided)
+                .build();
+    }
+
+    /** 查找模型文件同目录的 PNG 贴图并注册。 */
+    @Nullable
+    private static ResourceLocation findAndRegisterTexture(Path modelFile, BbTextureStore store) {
+        Path dir = modelFile.getParent();
+        if (dir == null) return null;
+        String base = modelFile.getFileName().toString();
+        // 去掉后缀得到基础名
+        int dot = base.lastIndexOf('.');
+        if (dot > 0) base = base.substring(0, dot);
+        // 去掉 _geo / _java 后缀
+        String baseClean = base.replaceFirst("_(geo|java)$", "");
+
+        // 尝试几种命名约定
+        String[] candidates = {base + ".png", baseClean + ".png"};
+        for (String c : candidates) {
+            Path png = dir.resolve(c);
+            if (Files.isRegularFile(png)) {
+                return store.registerExternal(png);
+            }
+        }
+        // 扫描同目录所有 PNG，取第一个非 preview 的
+        try (var stream = Files.list(dir)) {
+            for (Path p : stream.toList()) {
+                String fn = p.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (fn.endsWith(".png") && !fn.equals("preview.png") && !fn.equals(base + ".png")) {
+                    return store.registerExternal(p);
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return null;
+    }
+
+    /** 快速判断 .json 是否是 java model（包含 "elements" 键）。 */
+    private static boolean looksLikeModelJson(Path file) {
+        try {
+            // 只读前 512 字节判断是否含 "elements"
+            byte[] head = new byte[512];
+            int read;
+            try (var is = Files.newInputStream(file)) {
+                read = is.read(head);
+            }
+            if (read <= 0) return false;
+            String s = new String(head, 0, read, StandardCharsets.UTF_8);
+            return s.contains("\"elements\"") || s.contains("\"minecraft:geometry\"");
+        } catch (IOException e) {
+            return false;
         }
     }
 
@@ -1358,6 +1694,20 @@ public final class ModelPreview {
             this.doubleSided = bool(o, "doubleSided", this.doubleSided);
             this.snapOnLoad = bool(o, "snapOnLoad", this.snapOnLoad);
             this.snapDelay = (int) num(o, "snapDelay", this.snapDelay);
+            this.animate = bool(o, "animate", this.animate);
+            this.animSpeed = num(o, "animSpeed", this.animSpeed);
+            this.animTime = o.has("animTime") && !o.get("animTime").isJsonNull() ? o.get("animTime").getAsFloat() : Float.NaN;
+            this.clipName = o.has("clipName") && !o.get("clipName").isJsonNull() && !o.get("clipName").getAsString().isEmpty()
+                    ? o.get("clipName").getAsString() : null;
+            JsonElement sweep = o.get("animSweep");
+            if (sweep != null && sweep.isJsonArray()) {
+                this.sweepTimes.clear();
+                for (JsonElement value : sweep.getAsJsonArray()) {
+                    if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) {
+                        this.sweepTimes.add(value.getAsFloat());
+                    }
+                }
+            }
             this.lastDir = o.has("lastDir") ? o.get("lastDir").getAsString() : null;
             this.queueIndex = (int) num(o, "queueIndex", this.queueIndex);
             String file = o.has("currentFile") && !o.get("currentFile").isJsonNull() ? o.get("currentFile").getAsString() : null;
@@ -1408,6 +1758,18 @@ public final class ModelPreview {
             o.addProperty("doubleSided", this.doubleSided);
             o.addProperty("snapOnLoad", this.snapOnLoad);
             o.addProperty("snapDelay", this.snapDelay);
+            o.addProperty("animate", this.animate);
+            o.addProperty("animSpeed", this.animSpeed);
+            o.addProperty("animTime", Float.isNaN(this.animTime) ? null : Float.valueOf(this.animTime));
+            o.addProperty("clipName", this.clipName);
+            if (!this.sweepTimes.isEmpty()) {
+                // 只在真的排了扫帧时写这个键，普通状态文件保持干净
+                JsonArray sweep = new JsonArray();
+                for (float t : this.sweepTimes) {
+                    sweep.add(t);
+                }
+                o.add("animSweep", sweep);
+            }
             o.addProperty("lastDir", this.lastDir);
             o.addProperty("queueIndex", this.queueIndex);
             o.addProperty("currentFile", this.currentFile == null ? null : this.currentFile.toString());
@@ -1424,6 +1786,7 @@ public final class ModelPreview {
     /** 退出时释放外注网格（GL 对象由管理器统一回收）。 */
     public void shutdown() {
         this.queue.clear();
+        this.sweepTimes.clear();
         this.geometry = null;
         this.shown = null;
         this.currentFile = null;

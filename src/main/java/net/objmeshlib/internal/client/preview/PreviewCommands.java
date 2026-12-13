@@ -46,6 +46,7 @@ public final class PreviewCommands {
             "dist", "pos", "scale", "rot", "yaw", "off", "reset", "spin", "align", "box",
             "gpu", "probe", "reload", "info", "ps", "flipz", "flipv", "ds", "mesh",
             "snap", "snapauto", "snapdelay",
+            "anim", "clips", "clip", "aspeed", "atime", "asweep",
     };
 
     private static final String HELP = """
@@ -61,6 +62,12 @@ public final class PreviewCommands {
             位置：here  follow on|off  dist <格>  pos <x y z>
             观察：scale <v>  yaw <度>  rot <x y z>  off <x y z>  reset  spin [on|off] [度/秒]  align <center|ground|origin>  box [on|off]
             校准：ps <解析缩放>  flipz [on|off]  flipv [on|off]  ds [on|off]  gpu [on|off]
+            动画：anim [on|off]        播 / 不播网格自带的内嵌动画（.bbmodel 的 animations[]）
+                  clips                列出全部剪辑（名字 / 时长 / 循环 / 轨道数）
+                  clip <名字>          切剪辑；名字带空格直接写整段，不带参数回到第一个
+                  aspeed <倍率>        0.25 = 慢放四倍
+                  atime <秒|off>       定格到某一帧（配 snap 截帧逐帧比对）；off 恢复自由播放
+                  asweep <秒…>         按给定的几个秒数逐一定格截帧（每张隔 snapdelay 帧）；不带参数取消
             诊断：probe [on|off]  在相机正前方摆 4×2 网格（上行①-④，下行⑤-⑧）：
                           ①绿线框(lines) ②红方块(主图层) ③蓝方块(solid+本库白图) ④橙方块(solid+原版白图)
                           ⑤黄方块(纯原版cutout) ⑥青整模(solid) ⑦洋红整模(自持缓冲直传) ⑧白整模(正常路径)
@@ -161,6 +168,20 @@ public final class PreviewCommands {
             case "snapauto" -> boolSwitch(tk, "snapauto",
                     preview::setSnapOnLoad, () -> preview.setSnapOnLoad(!preview.isSnapOnLoad()));
             case "snapdelay" -> preview.setSnapDelay((int) needDouble(tk, 0, "帧数"));
+            case "anim" -> boolSwitch(tk, "anim", preview::setAnimate, preview::toggleAnimate);
+            case "clips" -> preview.listClips();
+            case "clip" -> preview.setClip(tk.isEmpty() ? null : pathArg(body, tk));
+            case "aspeed" -> preview.setAnimSpeed((float) needDouble(tk, 0, "速率"));
+            case "atime" -> {
+                if (tk.isEmpty()) {
+                    yield preview.setAnimTime(-1.0F);
+                }
+                String first = tk.get(0).toLowerCase(Locale.ROOT);
+                yield preview.setAnimTime(first.equals("off") || first.equals("free") || first.equals("auto")
+                        ? -1.0F
+                        : (float) needDouble(tk, 0, "秒"));
+            }
+            case "asweep" -> preview.scheduleSweep(numberList(tk));
             default -> HELP;
         };
     }
@@ -284,6 +305,15 @@ public final class PreviewCommands {
         }
         if (current.length() > 0) {
             out.add(current.toString());
+        }
+        return out;
+    }
+
+    /** 一串秒数；空串就是空列表（让 asweep 自己报「已取消」）。 */
+    private static List<Float> numberList(List<String> tk) {
+        List<Float> out = new ArrayList<>(tk.size());
+        for (int i = 0; i < tk.size(); i++) {
+            out.add((float) needDouble(tk, i, "秒数"));
         }
         return out;
     }
