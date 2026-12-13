@@ -139,6 +139,32 @@ public final class BbTextureStore {
         return embedded.size();
     }
 
+    /**
+     * 从磁盘 PNG 文件注册一张外置贴图（geo.json / java model 用），返回合成 id。
+     * 重复注册同一文件会覆盖旧字节并返回相同 id。
+     */
+    @Nullable
+    public ResourceLocation registerExternal(java.nio.file.Path pngFile) {
+        if (pngFile == null || !java.nio.file.Files.isRegularFile(pngFile)) {
+            return null;
+        }
+        try {
+            byte[] png = java.nio.file.Files.readAllBytes(pngFile);
+            if (png.length < 8 || (png[0] & 0xFF) != 0x89 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G') {
+                ObjLog.warn("外置贴图不是 PNG：{}", pngFile);
+                return null;
+            }
+            String bucket = Integer.toString(Math.abs(pngFile.toAbsolutePath().toString().hashCode()), 36);
+            String name = ascii(pngFile.getFileName().toString(), 40);
+            ResourceLocation id = ObjMeshLib.own(PREFIX + "ext/" + bucket + "/" + name);
+            embedded.put(id, png);
+            return id;
+        } catch (IOException e) {
+            ObjLog.warn("读取外置贴图失败 {}：{}", pngFile, e.toString());
+            return null;
+        }
+    }
+
     /** 只读快照，供预览 / 调试面板显示。 */
     public Set<ResourceLocation> embeddedIds() {
         return Set.copyOf(embedded.keySet());

@@ -128,7 +128,8 @@ public final class SkeletonPose {
         }
         int n = this.skeleton.boneCount();
         for (int i = 0; i < n; i++) {
-            ObjMath.composeTRS(this.translation[i], this.rotation[i], this.scale[i], this.localMatrix[i]);
+            ObjMath.composePivotTRS(this.skeleton.bindPivot(i), this.translation[i], this.rotation[i],
+                    this.scale[i], this.localMatrix[i]);
             int p = this.skeleton.parent(i);
             if (p < 0) {
                 this.global[i].set(this.localMatrix[i]);

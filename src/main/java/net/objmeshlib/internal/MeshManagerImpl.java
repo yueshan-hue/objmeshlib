@@ -17,6 +17,7 @@ import net.objmeshlib.api.render.ObjRenderTypes;
 import net.objmeshlib.internal.anim.AnimationJsonLoader;
 import net.objmeshlib.internal.bb.BbModelParser;
 import net.objmeshlib.internal.bb.BbTextureStore;
+import net.objmeshlib.internal.bb.GeoJsonParser;
 import net.objmeshlib.internal.gpu.CachedMeshBuffers;
 import net.objmeshlib.internal.gpu.MeshBufferManager;
 import net.objmeshlib.internal.obj.ObjParser;
@@ -109,14 +110,16 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
 
     @Override
     public void declare(ResourceLocation obj) {
-        declare(obj, ObjParseOptions.DEFAULT);
+        // 传 null 让下方按后缀分派：.bbmodel/.geo.json 套 presetBlockbench（16 像素=1 格、不镜像 Z、不翻 V），
+        // 其余（OBJ）套 DEFAULT。若在此直接传 DEFAULT，bbmodel 会以像素单位解析，物品里大得离谱而看不见。
+        declare(obj, null);
     }
 
     @Override
     public synchronized void declare(ResourceLocation obj, ObjParseOptions options) {
         if (options == null) {
-            // .bbmodel 的单位总是 Blockbench 像素，不给选项就按 16 像素 = 1 格解析
-            options = isBbModel(obj) ? ObjParseOptions.presetBlockbench() : ObjParseOptions.DEFAULT;
+            // .bbmodel / .geo.json 的单位恒为 Blockbench 像素，不给选项就按 16 像素 = 1 格解析
+            options = (isBbModel(obj) || isGeoModel(obj)) ? ObjParseOptions.presetBlockbench() : ObjParseOptions.DEFAULT;
         }
         this.declared.put(obj, options);
     }
@@ -128,9 +131,10 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
 
     @Override
     public synchronized int discoverMeshes(String namespace, String directory) {
-        // OBJ 与 bbmodel 一起扫：同一个目录里混放是开发期常态
+        // OBJ / bbmodel / geo.json 一起扫：同一个目录里混放是开发期常态
         return discover(namespace, directory, ".obj", true)
-                + discover(namespace, directory, ".bbmodel", true);
+                + discover(namespace, directory, ".bbmodel", true)
+                + discover(namespace, directory, ".geo.json", true);
     }
 
     @Override
@@ -209,7 +213,7 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
         // 懒加载：未声明的资源当场解析，并补登记，保证下次重载也会刷新它
         ObjParseOptions declaredOptions = optionsOf(obj);
         ObjParseOptions options = declaredOptions == null
-                ? (isBbModel(obj) ? ObjParseOptions.presetBlockbench() : ObjParseOptions.DEFAULT)
+                ? ((isBbModel(obj) || isGeoModel(obj)) ? ObjParseOptions.presetBlockbench() : ObjParseOptions.DEFAULT)
                 : declaredOptions;
         ObjGeometry parsed = parseQuietly(obj, options);
         if (parsed == null) {
@@ -400,9 +404,15 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
             @Nullable ObjParseOptions options
     ) {
         try {
-            ObjGeometry geometry = isBbModel(obj)
-                    ? bbParser.parse(obj, open(manager, obj), options == null ? ObjParseOptions.presetBlockbench() : options)
-                    : parser.parse(obj, options == null ? ObjParseOptions.DEFAULT : options);
+            ObjGeometry geometry;
+            if (isBbModel(obj)) {
+                geometry = bbParser.parse(obj, open(manager, obj), options == null ? ObjParseOptions.presetBlockbench() : options);
+            } else if (isGeoModel(obj)) {
+                GeoJsonParser geoParser = new GeoJsonParser(null);
+                geometry = geoParser.parse(obj, open(manager, obj), options == null ? ObjParseOptions.presetBlockbench() : options);
+            } else {
+                geometry = parser.parse(obj, options == null ? ObjParseOptions.DEFAULT : options);
+            }
             if (geometry == null) {
                 this.failed.add(obj);
             }
@@ -425,6 +435,10 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
 
     private static boolean isBbModel(ResourceLocation obj) {
         return obj.getPath().endsWith(".bbmodel");
+    }
+
+    private static boolean isGeoModel(ResourceLocation obj) {
+        return obj.getPath().endsWith(".geo.json");
     }
 
     @Nullable

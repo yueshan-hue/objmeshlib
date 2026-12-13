@@ -135,9 +135,7 @@ public final class ObjInstance {
      * 并把动画名与时间点接回去。
      */
     public AnimationPlayer player() {
-        AnimationResource resource = this.animationLocation == null
-                ? null
-                : ObjMeshLib.meshes().animation(this.animationLocation);
+        AnimationResource resource = resolveAnimation();
         if (this.player != null && resource == this.boundResource) {
             return this.player;
         }
@@ -152,6 +150,36 @@ public final class ObjInstance {
         this.player = next;
         this.boundResource = resource;
         return next;
+    }
+
+    /**
+     * 生效的动画资源：显式绑定的 {@code animationLocation} 优先，
+     * 找不到（或压根没绑）时回退到网格自带内嵌动画（{@code .bbmodel} 的 {@code animations[]}）。
+     */
+    @Nullable
+    private AnimationResource resolveAnimation() {
+        if (this.animationLocation != null) {
+            AnimationResource external = ObjMeshLib.meshes().animation(this.animationLocation);
+            if (external != null) {
+                return external;
+            }
+        }
+        ObjGeometry geometry = this.cachedGeometry == null ? geometry() : this.cachedGeometry;
+        return geometry == null ? null : geometry.embeddedAnimation();
+    }
+
+    /** 本实例能不能动起来：绑了外部动画，或网格自带内嵌动画。 */
+    public boolean hasAnimation() {
+        if (this.animationLocation != null) {
+            return true;
+        }
+        ObjGeometry geometry = geometry();
+        return geometry != null && geometry.hasAnimation();
+    }
+
+    /** 可用的动画名（内嵌 + 外部都算）。 */
+    public java.util.Set<String> clipNames() {
+        return player().clipNames();
     }
 
     /** 当前姿态（已 {@code update}）。没有动画资源时是只含 root 的静态姿态。 */

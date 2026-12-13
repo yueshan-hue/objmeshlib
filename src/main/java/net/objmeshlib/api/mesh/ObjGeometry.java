@@ -33,8 +33,16 @@ public final class ObjGeometry {
     private final List<ObjMaterialGroup> groups;
     private final ObjBounds bounds;
     private final Stats stats;
+    /** 源文件自带的动画（bbmodel 的 {@code animations[]}）；{@code null} 表示无。 */
+    @Nullable
+    private final net.objmeshlib.api.anim.AnimationResource embeddedAnimation;
 
     public ObjGeometry(ResourceLocation source, float[] vertices, List<ObjMaterialGroup> groups, ObjBounds bounds, Stats stats) {
+        this(source, vertices, groups, bounds, stats, null);
+    }
+
+    public ObjGeometry(ResourceLocation source, float[] vertices, List<ObjMaterialGroup> groups, ObjBounds bounds, Stats stats,
+            @Nullable net.objmeshlib.api.anim.AnimationResource embeddedAnimation) {
         if (vertices.length % STRIDE_FLOATS != 0) {
             throw new IllegalArgumentException("顶点数组长度必须是 " + STRIDE_FLOATS + " 的倍数");
         }
@@ -43,6 +51,21 @@ public final class ObjGeometry {
         this.groups = List.copyOf(groups);
         this.bounds = bounds;
         this.stats = stats;
+        this.embeddedAnimation = embeddedAnimation;
+    }
+
+    /**
+     * 源工程内嵌的动画资源（包含与顶点对应的骨架）。仅 BB 系格式会填充，
+     * OBJ / MTL 路径永远是 {@code null}。使用方没有显式指定动画时可以直接用它。
+     */
+    @Nullable
+    public net.objmeshlib.api.anim.AnimationResource embeddedAnimation() {
+        return this.embeddedAnimation;
+    }
+
+    /** 是否带可用的内嵌动画。 */
+    public boolean hasAnimation() {
+        return this.embeddedAnimation != null && !this.embeddedAnimation.clips().isEmpty();
     }
 
     /** 来源 OBJ 的 ResourceLocation（缓存 key）。 */

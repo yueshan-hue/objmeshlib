@@ -7,14 +7,15 @@ import java.util.function.UnaryOperator;
 /**
  * OBJ 解析选项（不可变）。用 {@link #builder()} 或 {@link #toBuilder()} 生成。
  *
- * <p>默认值面向「Blockbench / Blender 导出、当作物品模型使用」这一最常见场景：
+ * <p>默认值面向「Blockbench 导出的 OBJ 、当作物品模型使用」这一最常见场景：
  * <ul>
  *     <li>{@code convertToMinecraftSpace = true}：OBJ 是 Y-up 右手系（-Z 为前），
- *         Minecraft 同为 Y-up 但 Z 轴方向约定相反，因此镜像 Z 并翻转三角形绕序，
+ *         Minecraft 同为 Y-up 但 Z 轴约定相反，因此镜像 Z 并翻转三角形绕序，
  *         这样模型正面朝向与原版物品一致，且法线依然指向正确一侧。</li>
  *     <li>{@code flipUvV = true}：OBJ 的 V 原点在左下，原版纹理在左上。</li>
- *     <li>{@code scale = 1}：不做隐式缩放，需要把 16 单位 = 1 格 的导出换算成方块单位时，
- *         用 {@link #presetBlockbench()}（scale = 1/16）。</li>
+ *     <li>{@code scale = 1}：不做隐式缩放；需要把 16 单位 = 1 格 的导出换算成方块单位时，
+ *         用 {@link #presetBlockbench()}。注意 Blockbench 原生导出的 bbmodel / geo.json / java
+ *         model 已与 MC 同构，不需镜像 Z 也不需翻 V，presetBlockbench 会自动关掉它们。</li>
  * </ul>
  */
 public final class ObjParseOptions {
@@ -23,9 +24,19 @@ public final class ObjParseOptions {
             1.0F, new Vector3f(), true, true, true, true, false, UnaryOperator.identity()
     );
 
-    /** Blockbench 习惯：16 像素单位 + 转成方块空间 + 归一化到 1 格内。 */
+    /**
+     * Blockbench 工程习惯：16 像素单位 + 归一化到 1 格内。
+     * <p>适用于 {@code .bbmodel} / {@code .geo.json} / Java model {@code .json}，它们与 Minecraft
+     * 共享同一套坐标 (Z 向南) 与 UV (左上原点、V 向下) 约定，因此 {@code convertToMinecraftSpace} 与
+     * {@code flipUvV} 均强制为 {@code false}；否则会把已经是 MC 空间的 V 轴再翻一次，导致贴图上下颠倒。
+     * <p>若你从 Blockbench 导出为 OBJ，仍然请用 {@link #DEFAULT}（只改 scale）。
+     */
     public static ObjParseOptions presetBlockbench() {
-        return DEFAULT.toBuilder().scale(1.0F / 16.0F).build();
+        return DEFAULT.toBuilder()
+                .scale(1.0F / 16.0F)
+                .convertToMinecraftSpace(false)
+                .flipUvV(false)
+                .build();
     }
 
     private final float scale;

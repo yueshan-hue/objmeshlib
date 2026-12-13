@@ -138,12 +138,15 @@ public final class ObjMeshLib {
         return ObjItemRenderHelper.INSTANCE;
     }
 
-    /** 建一个静态模型实例（无动画）。 */
+    /** 建一个实例；网格若自带内嵌动画（{@code .bbmodel} 的 {@code animations[]}）会自动接管。 */
     public static ObjInstance instance(ResourceLocation mesh) {
         return ObjInstance.of(mesh, null);
     }
 
-    /** 建一个带骨骼动画的实例。 */
+    /**
+     * 建一个带骨骼动画的实例。
+     * {@code animation} 为 {@code null} 或对应文件缺失时，回退到网格自带的内嵌动画。
+     */
     public static ObjInstance instance(ResourceLocation mesh, @Nullable ResourceLocation animation) {
         return ObjInstance.of(mesh, animation);
     }

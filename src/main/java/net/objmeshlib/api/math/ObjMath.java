@@ -20,23 +20,81 @@ public final class ObjMath {
     private ObjMath() {
     }
 
+    /** Blockbench（THREE.js）默认欧拉顺序：先绕 Z、再 Y、再 X，即 {@code Rz * Ry * Rx}。 */
+    public static final String ORDER_ZYX = "zyx";
+    /** 原版 display 变换与 OBJ 动画沿用的欧拉顺序：{@code Rx * Ry * Rz}。 */
+    public static final String ORDER_XYZ = "xyz";
+
     /**
      * 欧拉角（角度制）转四元数，顺序 X → Y → Z，
      * 与原版 {@code ItemTransform#apply} 里连续 {@code mulPose(XP/YP/ZP)} 的语义一致，
      * 保证 OBJ 动画和原版 display 变换混用时旋转方向可预期。
      */
     public static Quaternionf eulerDegreesToQuaternion(float x, float y, float z) {
+        return eulerDegreesToQuaternion(x, y, z, ORDER_XYZ);
+    }
+
+    /**
+     * 指定顺序的欧拉角（角度制）转四元数。
+     *
+     * <p>{@code order} 的三个字符（x / y / z 的任意排列，大小写与连字符均可）给出
+     * <b>从内到外</b>的施加次序，结果是这些基本旋转的连乘：{@code "xyz"} → {@code Rx*Ry*Rz}，
+     * {@code "zyx"} → {@code Rz*Ry*Rx}。这一点已用 {@code .ref/tmp/EulTest.java} 与 Blockbench
+     * 运行时（THREE.js {@code Euler} order {@code 'ZYX'}）双向数值校准。
+     *
+     * @param order {@code null} 或非法串按 {@link #ORDER_XYZ} 处理
+     */
+    public static Quaternionf eulerDegreesToQuaternion(float x, float y, float z, String order) {
         Quaternionf q = new Quaternionf();
-        if (x != 0.0F) {
-            q.rotateX(x * DEG_TO_RAD);
-        }
-        if (y != 0.0F) {
-            q.rotateY(y * DEG_TO_RAD);
-        }
-        if (z != 0.0F) {
-            q.rotateZ(z * DEG_TO_RAD);
+        char[] seq = normalizeOrder(order);
+        for (char c : seq) {
+            switch (c) {
+                case 'x' -> {
+                    if (x != 0.0F) {
+                        q.rotateX(x * DEG_TO_RAD);
+                    }
+                }
+                case 'y' -> {
+                    if (y != 0.0F) {
+                        q.rotateY(y * DEG_TO_RAD);
+                    }
+                }
+                default -> {
+                    if (z != 0.0F) {
+                        q.rotateZ(z * DEG_TO_RAD);
+                    }
+                }
+            }
         }
         return q;
+    }
+
+    /** 把 {@code "ZYX" / "z-y-x"} 之类归一化成小写的三个轴字符；无法识别时回退 {@code xyz}。 */
+    private static char[] normalizeOrder(String order) {
+        if (order == null) {
+            return ORDER_XYZ.toCharArray();
+        }
+        String s = order.toLowerCase(java.util.Locale.ROOT).replace("-", "").replace("_", "").replace(" ", "");
+        char[] out = new char[3];
+        int p = 0;
+        for (int i = 0; i < s.length() && p < 3; i++) {
+            char c = s.charAt(i);
+            if (c == 'x' || c == 'y' || c == 'z') {
+                boolean dup = false;
+                for (int k = 0; k < p; k++) {
+                    if (out[k] == c) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) {
+                    p = 0;
+                    break;
+                }
+                out[p++] = c;
+            }
+        }
+        return p == 3 ? out : ORDER_XYZ.toCharArray();
     }
 
     /** 四元数转欧拉角（弧度），顺序 XYZ，与 {@link Quaternionf#rotationXYZ} 互逆。 */
@@ -61,16 +119,44 @@ public final class ObjMath {
      * 任一参数为 {@code null} 表示该分量取恒等值。
      */
     public static Matrix4f composeTRS(Vector3f translation, Quaternionf rotation, Vector3f scale, Matrix4f dest) {
+        return composePivotTRS(null, translation, rotation, scale, dest);
+    }
+
+    /**
+     * 带锚点（pivot）的 TRS 组合：{@code M = Tr(pivot + translation) * R * S * Tr(-pivot)}。
+     *
+     * <p>Blockbench 的分组 / 元素变换语义正是「以 {@code origin} 为锚点做缩放与旋转，再整体平移」，
+     * 展开后等价于 {@code Tr(o + t) * R * S * Tr(-o)}。把它折成纯 TRS 会得到
+     * {@code t' = o + t - R*S*o}，一旦动画改了 {@code R} 或 {@code S}，{@code t'} 必须重算，
+     * 所以锚点必须作为独立状态保留，而不是在装载期折算掉。
+     *
+     * <p>{@code pivot} 为 {@code null} 或零向量时与 {@link #composeTRS} 完全一致，
+     * 因此 OBJ 路径行为不变。
+     */
+    public static Matrix4f composePivotTRS(Vector3f pivot, Vector3f translation, Quaternionf rotation, Vector3f scale,
+            Matrix4f dest) {
         Matrix4f out = dest == null ? new Matrix4f() : dest;
         out.identity();
-        if (translation != null) {
-            out.translate(translation.x, translation.y, translation.z);
+        boolean hasPivot = pivot != null && (pivot.x != 0.0F || pivot.y != 0.0F || pivot.z != 0.0F);
+        if (translation != null || hasPivot) {
+            float px = hasPivot ? pivot.x : 0.0F;
+            float py = hasPivot ? pivot.y : 0.0F;
+            float pz = hasPivot ? pivot.z : 0.0F;
+            if (translation != null) {
+                px += translation.x;
+                py += translation.y;
+                pz += translation.z;
+            }
+            out.translate(px, py, pz);
         }
         if (rotation != null) {
             out.rotate(rotation);
         }
         if (scale != null) {
             out.scale(scale.x, scale.y, scale.z);
+        }
+        if (hasPivot) {
+            out.translate(-pivot.x, -pivot.y, -pivot.z);
         }
         return out;
     }

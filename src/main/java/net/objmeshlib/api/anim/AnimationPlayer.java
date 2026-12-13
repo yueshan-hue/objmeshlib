@@ -39,6 +39,8 @@ public final class AnimationPlayer {
     private float fadeLength;
     private float speed = 1.0F;
     private boolean paused = false;
+    /** 单次（非循环）动画已播完：时间钉在末帧、姿态保留，直到 {@link #play} 或 {@link #stop}。 */
+    private boolean finished = false;
 
     public AnimationPlayer(AnimationResource resource) {
         this.resource = resource;
@@ -78,8 +80,14 @@ public final class AnimationPlayer {
         return this.current == null ? null : this.current.name();
     }
 
+    /** 是否还在推进（单次动画播完后为 {@code false}，但姿态仍停在末帧）。 */
     public boolean isPlaying() {
-        return this.current != null;
+        return this.current != null && !this.finished;
+    }
+
+    /** 单次动画是否已播完并定格在末帧。 */
+    public boolean isFinished() {
+        return this.finished;
     }
 
     public void pause() {
@@ -114,6 +122,10 @@ public final class AnimationPlayer {
         this.time = seconds;
         this.previous = null;
         this.fadeLength = 0.0F;
+        if (this.current != null && seconds < this.current.durationSeconds()) {
+            // 时间轴拖回末帧之前：重新视为播放中，下次 update 继续推进
+            this.finished = false;
+        }
         evaluateInto(this.pose);
     }
 
@@ -131,6 +143,14 @@ public final class AnimationPlayer {
     public void play(@Nullable String clipName, float fadeSeconds) {
         AnimationClip next = clipName == null || this.resource == null ? null : this.resource.clip(clipName);
         if (next == this.current) {
+            if (this.finished) {
+                // 重播同一个已播完的剪辑：回到 0 秒重新开始
+                this.time = 0.0F;
+                this.previous = null;
+                this.fadeLength = 0.0F;
+                this.fadeElapsed = 0.0F;
+                this.finished = false;
+            }
             return;
         }
         this.previous = this.current;
@@ -139,6 +159,7 @@ public final class AnimationPlayer {
         this.time = 0.0F;
         this.fadeLength = Math.max(0.0F, fadeSeconds);
         this.fadeElapsed = 0.0F;
+        this.finished = false;
     }
 
     /** 停止播放并回到绑定姿态。 */
@@ -147,6 +168,7 @@ public final class AnimationPlayer {
         this.previous = null;
         this.time = 0.0F;
         this.fadeLength = 0.0F;
+        this.finished = false;
         this.pose.resetToBind();
     }
 
@@ -165,16 +187,18 @@ public final class AnimationPlayer {
      * @param deltaSeconds 距上一帧的秒数（例如 {@code partialTick * frameTime} 或 1/20）
      */
     public void update(float deltaSeconds) {
-        if (this.paused) {
+        if (this.paused || this.finished) {
             return;
         }
         if (this.current != null) {
             this.time += deltaSeconds * this.speed * this.current.speed();
             if (!this.current.loop() && this.time >= this.current.durationSeconds()) {
-                // 单次动画播放完毕：定格在末帧，保留姿态但清空「正在播放」状态
+                // 单次动画播放完毕：时间钉在末帧并保留 current，姿态因此定格在最后一帧
+                // （blockbench 的 "once" / "hold" 就是这个语义）
                 this.time = this.current.durationSeconds();
-                this.current = null;
                 this.previous = null;
+                this.fadeLength = 0.0F;
+                this.finished = true;
             }
         }
         if (this.fadeLength > 0.0F) {

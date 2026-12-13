@@ -32,7 +32,8 @@ import java.util.Set;
  *
  * <p>本类只做「几何 + 分组 + 贴图归属」，产出与 OBJ 完全一致的 {@link ObjGeometry}，
  * 因此下游的装箱 / VBO / 渲染提交一行都不用改。内嵌 base64 贴图的解码与注册在
- * {@link BbTextureStore}；动画（{@code animations[].animators}）留给后续阶段。
+ * {@link BbTextureStore}；内嵌动画（{@code animations[].animators}）由
+ * {@link BbAnimationLoader} 在同一趟里解成骨骼 + 剪辑，挂在返回的 {@code ObjGeometry} 上。
  *
  * <h2>读过的真实字段（Blockbench 4.10 / 5.0，free 与 bedrock 工程混存）</h2>
  * <ul>
@@ -55,10 +56,10 @@ import java.util.Set;
  */
 public final class BbModelParser {
     /** cube 的六个面名（与 Blockbench / 原版方块模型一致）。 */
-    private static final String[] CUBE_FACES = {"down", "up", "north", "south", "west", "east"};
+    static final String[] CUBE_FACES = {"down", "up", "north", "south", "west", "east"};
 
     /** 一条待发射的面：BB 模型空间角点 + 像素 UV + 材质/骨骼归属。 */
-    private static final class RawFace {
+    static final class RawFace {
         final float[] xyz;      // size * 3
         final float[] uv;       // size * 2，像素
         final int cornerCount;
@@ -83,13 +84,43 @@ public final class BbModelParser {
      * 一层分组/元素变换。
      *
      * <p>Blockbench 的语义是「以 {@code origin} 为锚点做缩放与旋转，再整体平移」：
-     * 元素上只有 {@code origin / rotation / scale}（cube 另有 {@code inflate}，此处忽略），
-     * {@code translate} 只写在分组上。
+     * 元素上只有 {@code origin / rotation / stretch}（另有 {@code inflate}，此处忽略），
+     * {@code translate} 只写在分组上（实测 4.10/5.0 的分组也不写 translate，仅有
+     * {@code origin / rotation}，保留读取是为了兼容带骨骼位移的导出件）。
+     *
+     * <p>{@code rotationOrder}：Blockbench 里所有网格的 {@code THREE.Euler.order} 都是
+     * {@code 'ZYX'}（已在运行时逐个确认 {@code Group.all[0].mesh.rotation.order} 与
+     * {@code Cube} 的 mesh），而 {@code .bbmodel} 几乎从不写 {@code rotation_order}
+     * （本地 645 个工程 0 处）。因此默认值是 {@code zyx}，不是本库 OBJ 路径用的 {@code xyz}；
+     * 单轴旋转两者等价，多轴旋转不区分就会算错。
      */
-    private record GroupTransform(float[] origin, float[] rotation, float[] translate, float[] scale) {
+    record GroupTransform(float[] origin, float[] rotation, float[] translate, float[] scale, String rotationOrder) {
+        /** {@code .bbmodel} 的默认轴序。 */
+        static final GroupTransform IDENTITY = new GroupTransform(
+                new float[3], new float[3], new float[3], new float[]{1.0F, 1.0F, 1.0F}, ObjMath.ORDER_ZYX);
+
         static GroupTransform of(JsonObject o) {
+            String order = text(o, "rotation_order", null);
+            if (order == null) {
+                order = text(o, "euler_order", ObjMath.ORDER_ZYX);
+            }
             return new GroupTransform(floats(o, "origin", 3), floats(o, "rotation", 3),
-                    floats(o, "translate", 3), floats(o, "scale", 3));
+                    floats(o, "translate", 3), floats(o, "scale", 3), order);
+        }
+
+        /**
+         * 兼容旧的四参写法：{@code .geo.json} / Java model 沿用本库既有约定（XYZ），
+         * 只有 {@code .bbmodel} 才需要显式给出 ZYX。
+         */
+        GroupTransform(float[] origin, float[] rotation, float[] translate, float[] scale) {
+            this(origin, rotation, translate, scale, ObjMath.ORDER_XYZ);
+        }
+
+        boolean isIdentity() {
+            return (origin == null || (origin[0] == 0.0F && origin[1] == 0.0F && origin[2] == 0.0F))
+                    && (rotation == null || (rotation[0] == 0.0F && rotation[1] == 0.0F && rotation[2] == 0.0F))
+                    && (translate == null || (translate[0] == 0.0F && translate[1] == 0.0F && translate[2] == 0.0F))
+                    && (scale == null || (scale[0] == 1.0F && scale[1] == 1.0F && scale[2] == 1.0F));
         }
     }
 
@@ -126,16 +157,43 @@ public final class BbModelParser {
 
     public ObjGeometry parse(ResourceLocation source, JsonObject root, ObjParseOptions options) {
         UvSpace uvSpace = UvSpace.from(root, source, textures);
-        List<RawFace> faces = collectFaces(root, uvSpace);
-        return build(source, options, faces, uvSpace);
+        Hierarchy hierarchy = Hierarchy.read(root);
+        Map<String, JsonObject> elementIndex = indexElements(root);
+        // 内嵌动画先扫一遍：它会给被直接动画的元素登记骨骼，几何收集要按同一套骨骼名绑面
+        BbAnimationLoader.Result animation = BbAnimationLoader.load(root, hierarchy, elementIndex, options);
+        List<RawFace> faces = collectFaces(root, hierarchy, uvSpace, animation.directElements());
+        if (animation.isEmpty()) {
+            return build(source, options, faces, uvSpace);
+        }
+        return build(source, options, faces, uvSpace, new net.objmeshlib.api.anim.AnimationResource(
+                source, animation.skeleton(), animation.clips()));
+    }
+
+    /** 元素 {@code uuid -> 元素 JSON}，供动画装载器回查被直接动画的元素变换。 */
+    private static Map<String, JsonObject> indexElements(JsonObject root) {
+        Map<String, JsonObject> out = new LinkedHashMap<>();
+        JsonArray elements = arrayOrNull(root, "elements");
+        if (elements == null) {
+            return out;
+        }
+        for (JsonElement element : elements) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject o = element.getAsJsonObject();
+            String uuid = text(o, "uuid", null);
+            if (uuid != null) {
+                out.put(uuid, o);
+            }
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------
     // 收集面
     // ------------------------------------------------------------------
 
-    private List<RawFace> collectFaces(JsonObject root, UvSpace uvSpace) {
-        Hierarchy hierarchy = Hierarchy.read(root);
+    private List<RawFace> collectFaces(JsonObject root, Hierarchy hierarchy, UvSpace uvSpace, Set<String> directBones) {
         List<RawFace> faces = new ArrayList<>();
         JsonArray elements = arrayOrNull(root, "elements");
         if (elements == null) {
@@ -161,7 +219,7 @@ public final class BbModelParser {
             full.add(self);
             full.addAll(chain);
             boolean smooth = bool(cube, "shade", true);
-            String bone = hierarchy.bone(uuid);
+            String bone = hierarchy.bone(uuid, directBones);
 
             if ("mesh".equals(text(cube, "type", "cube"))) {
                 readMesh(cube, name, full, smooth, bone, faces, uvSpace);
@@ -234,9 +292,11 @@ public final class BbModelParser {
     /**
      * 立方体：{@code from}/{@code to} 给对角，六个面各自一段像素 UV。
      *
-     * <p>角点↔UV 的对应表照抄原版方块模型（BB 的 java_block 与它同构）。
-     * 本仓库现有样本都是多边形网格，这条路径的 UV 角点尚未经过实机比对，
-     * 用到时按 {@code /objpreview} 的翻转开关校准。
+     * <p>角点顺序与角点↔UV 的对应表照抄原版方块模型 {@code BlockPart.Face} 顶点表
+     * （BB 的 java_block / geckolib 导出与它同构）：每个角点按 {@code BlockPart} 的
+     * 规范 UV（0 或 16）映射到贴图矩形的对应角。矩形必须保留 Blockbench 存储的原始
+     * 顺序（{@code x1>x2} 表示该面 U 向镜像），不能塌成 min/max，否则镜像面会全部错位。
+     * 已用 {@code wpn_sword_0012_geo.bbmodel} 进游戏与 Blockbench 比对校准。
      */
     private static void readCube(
             JsonObject element,
@@ -260,7 +320,10 @@ public final class BbModelParser {
         float y1 = Math.max(from[1], to[1]);
         float z1 = Math.max(from[2], to[2]);
         if (bool(element, "box_uv", false)) {
-            ObjLog.warn("cube 元素 {} 使用了 box_uv（盒展开 UV），当前按整面铺满处理", elementName);
+            // Blockbench 保存工程时总会把盒展开后的每面矩形写进 faces[].uv（已用
+            // RA3_Soviet_Reactor 这类 box_uv 工程逐面核对），所以下面的 uv 已经是展开结果，
+            // 不需要再按 uv_offset + size 自己铺一次。
+            ObjLog.debug("cube 元素 {} 使用 box_uv，直接采用已烘焙的 faces[].uv", elementName);
         }
         JsonObject faces = objectOrNull(element, "faces");
         for (int f = 0; f < CUBE_FACES.length; f++) {
@@ -281,10 +344,12 @@ public final class BbModelParser {
                 u2 = uvSpace.width;
                 v2 = uvSpace.height;
             } else {
-                u1 = Math.min(rect[0], rect[2]);
-                v1 = Math.min(rect[1], rect[3]);
-                u2 = Math.max(rect[0], rect[2]);
-                v2 = Math.max(rect[1], rect[3]);
+                // 保留 Blockbench 的原始矩形顺序：x1>x2 / y1>y2 是刻意的 UV 镜像，
+                // 一旦取 min/max 就会把镜像面还原成正向，导致 java_block/geckolib 导出错位。
+                u1 = rect[0];
+                v1 = rect[1];
+                u2 = rect[2];
+                v2 = rect[3];
             }
             // 角点顺序 = 从外侧逆时针；UV 顺序与之逐项对应（原版 BlockPart 的表）
             float[] corners;
@@ -292,15 +357,15 @@ public final class BbModelParser {
             switch (dir) {
                 case "down" -> {
                     corners = new float[]{x0, y0, z1, x0, y0, z0, x1, y0, z0, x1, y0, z1};
-                    uvs = new float[]{u1, v2, u1, v1, u2, v1, u2, v2};
+                    uvs = new float[]{u2, v2, u2, v1, u1, v1, u1, v2};
                 }
                 case "up" -> {
                     corners = new float[]{x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0};
-                    uvs = new float[]{u1, v2, u2, v2, u2, v1, u1, v1};
+                    uvs = new float[]{u2, v1, u2, v2, u1, v2, u1, v1};
                 }
                 case "north" -> {
                     corners = new float[]{x1, y1, z0, x1, y0, z0, x0, y0, z0, x0, y1, z0};
-                    uvs = new float[]{u2, v1, u2, v2, u1, v2, u1, v1};
+                    uvs = new float[]{u1, v1, u1, v2, u2, v2, u2, v1};
                 }
                 case "south" -> {
                     corners = new float[]{x0, y1, z1, x0, y0, z1, x1, y0, z1, x1, y1, z1};
@@ -308,11 +373,11 @@ public final class BbModelParser {
                 }
                 case "west" -> {
                     corners = new float[]{x0, y1, z0, x0, y0, z0, x0, y0, z1, x0, y1, z1};
-                    uvs = new float[]{u1, v1, u1, v2, u2, v2, u2, v1};
+                    uvs = new float[]{u2, v1, u2, v2, u1, v2, u1, v1};
                 }
                 default -> {
                     corners = new float[]{x1, y1, z1, x1, y0, z1, x1, y0, z0, x1, y1, z0};
-                    uvs = new float[]{u1, v1, u1, v2, u2, v2, u2, v1};
+                    uvs = new float[]{u2, v1, u2, v2, u1, v2, u1, v1};
                 }
             }
             float[] xyz = new float[12];
@@ -327,7 +392,7 @@ public final class BbModelParser {
     }
 
     /** 依次套用「元素自身 → 父分组 → …… → 根分组」。 */
-    private static float[] applyChain(float[] p, List<GroupTransform> chain) {
+    static float[] applyChain(float[] p, List<GroupTransform> chain) {
         float x = p[0];
         float y = p[1];
         float z = p[2];
@@ -340,7 +405,7 @@ public final class BbModelParser {
         return new float[]{x, y, z};
     }
 
-    private static float[] applyTransform(float x, float y, float z, GroupTransform g) {
+    static float[] applyTransform(float x, float y, float z, GroupTransform g) {
         float[] o = g.origin();
         float[] rot = g.rotation();
         float[] scl = g.scale();
@@ -366,7 +431,7 @@ public final class BbModelParser {
             pz *= scl[2];
         }
         if (hasRotation) {
-            Quaternionf q = ObjMath.eulerDegreesToQuaternion(rot[0], rot[1], rot[2]);
+            Quaternionf q = ObjMath.eulerDegreesToQuaternion(rot[0], rot[1], rot[2], g.rotationOrder());
             // JOML 的 Quaternionf 没有「原地旋转 float[]」的重载，走 transform(x,y,z,dest)
             Vector3f v = q.transform(px, py, pz, new Vector3f());
             px = v.x;
@@ -391,7 +456,17 @@ public final class BbModelParser {
     // 发射顶点
     // ------------------------------------------------------------------
 
-    private ObjGeometry build(ResourceLocation source, ObjParseOptions options, List<RawFace> faces, UvSpace uvSpace) {
+    static ObjGeometry build(ResourceLocation source, ObjParseOptions options, List<RawFace> faces, UvSpace uvSpace) {
+        return build(source, options, faces, uvSpace, null);
+    }
+
+    static ObjGeometry build(
+            ResourceLocation source,
+            ObjParseOptions options,
+            List<RawFace> faces,
+            UvSpace uvSpace,
+            @Nullable net.objmeshlib.api.anim.AnimationResource embeddedAnimation
+    ) {
         boolean mirror = options.convertToMinecraftSpace();
         boolean flipV = options.flipUvV();
         float scale = options.scale();
@@ -504,10 +579,10 @@ public final class BbModelParser {
         if (groups.isEmpty()) {
             ObjLog.debug("bbmodel {} 未产生三角形（元素面 {} 条）", source, faces.size());
         }
-        return new ObjGeometry(source, vertices, groups, VertexTable.computeBounds(vertices), stats);
+        return new ObjGeometry(source, vertices, groups, VertexTable.computeBounds(vertices), stats, embeddedAnimation);
     }
 
-    private static ObjMaterial bbMaterial(@Nullable String name, ObjParseOptions options, @Nullable ResourceLocation colorTexture) {
+    static ObjMaterial bbMaterial(@Nullable String name, ObjParseOptions options, @Nullable ResourceLocation colorTexture) {
         return new ObjMaterial(
                 name == null || name.isEmpty() ? "bb:missing" : name,
                 new org.joml.Vector4f(1.0F, 1.0F, 1.0F, 1.0F),
@@ -516,7 +591,7 @@ public final class BbModelParser {
         );
     }
 
-    private static String uniqueName(List<String> used, String elementName, int texture) {
+    static String uniqueName(List<String> used, String elementName, int texture) {
         String base = elementName == null || elementName.isEmpty() ? "tex" + texture : elementName + '#' + texture;
         String name = base;
         int suffix = 1;
@@ -528,7 +603,7 @@ public final class BbModelParser {
     }
 
     /** 前三个角点叉积；退化面写入 (0,1,0) 并返回 false。 */
-    private static boolean computeNormal(RawFace face, Vector3f out) {
+    static boolean computeNormal(RawFace face, Vector3f out) {
         if (face.cornerCount < 3) {
             out.set(0.0F, 1.0F, 0.0F);
             return false;
@@ -550,7 +625,7 @@ public final class BbModelParser {
         return out.normalize().lengthSquared() > 0.5F;
     }
 
-    private static void accumulate(Long2ObjectOpenHashMap<Vector3f> map, long key, Vector3f normal) {
+    static void accumulate(Long2ObjectOpenHashMap<Vector3f> map, long key, Vector3f normal) {
         Vector3f acc = map.get(key);
         if (acc == null) {
             map.put(key, new Vector3f(normal));
@@ -560,7 +635,7 @@ public final class BbModelParser {
     }
 
     /** 三个坐标各取 21 位打包成一个 long（模型尺度在 1/16 缩放后远够用）。 */
-    private static long posKey(float[] xyz, int corner) {
+    static long posKey(float[] xyz, int corner) {
         int o = corner * 3;
         long x = (long) Math.round(xyz[o] * 1000.0F) & 0x1F_FFFFL;
         long y = (long) Math.round(xyz[o + 1] * 1000.0F) & 0x1F_FFFFL;
@@ -573,7 +648,7 @@ public final class BbModelParser {
     // ------------------------------------------------------------------
 
     /** UV 空间（归一化除数）+ 逐贴图的尺寸与 id。 */
-    private static final class UvSpace {
+    static final class UvSpace {
         float width = 16.0F;
         float height = 16.0F;
         final List<String> textureNames = new ArrayList<>();
@@ -648,12 +723,18 @@ public final class BbModelParser {
         }
     }
 
-    /** {@code outliner} 树 + {@code groups[]} 变换表。 */
-    private static final class Hierarchy {
+    /** {@code outliner} 树 + {@code groups[]} 变换表，同时负责骨骼命名与层级顺序。 */
+    static final class Hierarchy {
         private final Map<String, String> parentOf = new LinkedHashMap<>();
         private final Map<String, GroupTransform> transformOf = new LinkedHashMap<>();
+        /** uuid → 分组显示名（{@code bedrock_binding} 优先，否则 {@code name}）。 */
+        private final Map<String, String> displayOf = new LinkedHashMap<>();
+        /** uuid → 唯一骨骼名（保证非空且不重复，动画轨道按它索引）。 */
         private final Map<String, String> boneOf = new LinkedHashMap<>();
         private final Set<String> groupUuids = new LinkedHashSet<>();
+        /** 父先于子（与 {@code Skeleton.Builder} 的硬约束一致）。 */
+        private final List<String> orderedGroups = new ArrayList<>();
+        private final List<String> usedBones = new ArrayList<>();
 
         static Hierarchy read(JsonObject root) {
             Hierarchy h = new Hierarchy();
@@ -671,7 +752,8 @@ public final class BbModelParser {
                     h.groupUuids.add(uuid);
                     h.transformOf.put(uuid, GroupTransform.of(o));
                     String binding = text(o, "bedrock_binding", "");
-                    h.boneOf.put(uuid, binding.isEmpty() ? text(o, "name", uuid) : binding);
+                    String name = binding.isEmpty() ? text(o, "name", "") : binding;
+                    h.displayOf.put(uuid, name == null ? "" : name);
                 }
             }
             JsonArray outliner = arrayOrNull(root, "outliner");
@@ -679,6 +761,15 @@ public final class BbModelParser {
                 h.walk(outliner, null);
             } else if (!h.groupUuids.isEmpty()) {
                 ObjLog.debug("bbmodel 没有 outliner，分组层级退化为平铺");
+            }
+            // groups[] 里可能出现没被 outliner 引用的分组，补到末尾，避免动画轨道找不到骨骼
+            for (String uuid : h.groupUuids) {
+                if (!h.orderedGroups.contains(uuid)) {
+                    h.orderedGroups.add(uuid);
+                }
+            }
+            for (String uuid : h.groupUuids) {
+                h.boneOf.put(uuid, uniqueBone(h.usedBones, h.displayName(uuid), uuid));
             }
             return h;
         }
@@ -698,16 +789,88 @@ public final class BbModelParser {
                     continue;
                 }
                 this.parentOf.putIfAbsent(uuid, parent);
-                if (!this.transformOf.containsKey(uuid)) {
-                    this.transformOf.put(uuid, GroupTransform.of(o));
-                    this.groupUuids.add(uuid);
-                    this.boneOf.putIfAbsent(uuid, text(o, "name", uuid));
-                }
                 JsonArray children = arrayOrNull(o, "children");
+                if (children != null || this.groupUuids.contains(uuid)) {
+                    this.groupUuids.add(uuid);
+                    if (!this.transformOf.containsKey(uuid)) {
+                        this.transformOf.put(uuid, GroupTransform.of(o));
+                    }
+                    if (!this.displayOf.containsKey(uuid)) {
+                        String name = text(o, "name", "");
+                        this.displayOf.put(uuid, name == null ? "" : name);
+                    }
+                    // outliner 深度优先，父天然先于子，直接记下顺序
+                    if (!this.orderedGroups.contains(uuid)) {
+                        this.orderedGroups.add(uuid);
+                    }
+                }
                 if (children != null) {
                     walk(children, uuid);
                 }
             }
+        }
+
+        /** 父先于子的分组 uuid 列表。 */
+        List<String> orderedGroupUuids() {
+            return this.orderedGroups;
+        }
+
+        boolean isGroup(String uuid) {
+            return this.groupUuids.contains(uuid);
+        }
+
+        @Nullable
+        String parent(String uuid) {
+            return this.parentOf.get(uuid);
+        }
+
+        @Nullable
+        GroupTransform transform(String uuid) {
+            return this.transformOf.get(uuid);
+        }
+
+        String displayName(String uuid) {
+            String name = this.displayOf.get(uuid);
+            return name == null || name.isEmpty() ? "bone_" + shortUuid(uuid) : name;
+        }
+
+        /** 分组 uuid → 唯一骨骼名；非分组返回 {@code null}。 */
+        @Nullable
+        String boneName(String uuid) {
+            return this.boneOf.get(uuid);
+        }
+
+        /** 注册一个非分组目标（被动画直接引用的元素）的骨骼名。 */
+        String registerBone(String uuid, String suggested) {
+            return this.boneOf.computeIfAbsent(uuid, k -> uniqueBone(this.usedBones, suggested, k));
+        }
+
+        /**
+         * 给「合成根」预留一个不冲突的名字。
+         * 必须在 {@link #read} 之后调用（分组名此时已经分配完）。
+         */
+        String reserveRootBone() {
+            return uniqueBone(this.usedBones, "root", "root");
+        }
+
+        private static String uniqueBone(List<String> used, String base, String uuid) {
+            String trimmed = base == null ? "" : base.trim();
+            String stem = trimmed.isEmpty() ? "bone_" + shortUuid(uuid) : trimmed;
+            String name = stem;
+            int suffix = 1;
+            while (used.contains(name)) {
+                name = stem + '#' + suffix++;
+            }
+            used.add(name);
+            return name;
+        }
+
+        private static String shortUuid(String uuid) {
+            if (uuid == null) {
+                return "0";
+            }
+            int dash = uuid.indexOf('-');
+            return dash > 0 ? uuid.substring(0, dash) : uuid;
         }
 
         /** 从直接父分组一路到根（内 → 外）。 */
@@ -728,26 +891,40 @@ public final class BbModelParser {
             return out;
         }
 
+        /**
+         * 元素应该绑到哪根骨骼：{@code directBones} 里的元素拥有自己的骨骼（它自己就是
+         * 动画目标），否则绑到最近的祖先分组。祖先分组都没有时返回 {@code null}，
+         * 该分组在渲染时走静态路径。
+         */
         @Nullable
-        String bone(@Nullable String elementUuid) {
+        String bone(@Nullable String elementUuid, Set<String> directBones) {
             if (elementUuid == null) {
                 return null;
+            }
+            if (directBones.contains(elementUuid)) {
+                return this.boneOf.get(elementUuid);
             }
             String cursor = this.parentOf.get(elementUuid);
             int guard = 0;
             while (cursor != null && guard++ < 256) {
                 String bone = this.boneOf.get(cursor);
-                if (bone != null && !bone.isEmpty()) {
+                if (bone != null) {
                     return bone;
                 }
                 cursor = this.parentOf.get(cursor);
             }
             return null;
         }
+
+        /** 兼容旧调用：没有元素级骨骼时等价于 {@code bone(uuid, Set.of())}。 */
+        @Nullable
+        String bone(@Nullable String elementUuid) {
+            return bone(elementUuid, Set.of());
+        }
     }
 
     /** 一个「元素名 + 贴图 + 骨骼」组合的索引累加器。 */
-    private static final class GroupAcc {
+    static final class GroupAcc {
         final String groupKey;
         final int texture;
         @Nullable
@@ -761,7 +938,7 @@ public final class BbModelParser {
         }
     }
 
-    private static boolean isExported(JsonObject element) {
+    static boolean isExported(JsonObject element) {
         return bool(element, "export", true) && bool(element, "visibility", true);
     }
 

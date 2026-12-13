@@ -35,7 +35,11 @@ public interface ObjMeshManager {
     // 声明期
     // ------------------------------------------------------------------
 
-    /** 用默认 {@link ObjParseOptions#DEFAULT} 预加载某个 OBJ。 */
+    /**
+     * 按后缀自动选默认解析项预加载：{@code .bbmodel}/{@code .geo.json} 用
+     * {@link ObjParseOptions#presetBlockbench()}（16 像素 = 1 格），其余（OBJ）用
+     * {@link ObjParseOptions#DEFAULT}。要覆盖再走 {@link #declare(ResourceLocation, ObjParseOptions)}。
+     */
     void declare(ResourceLocation obj);
 
     /** 预加载某个 OBJ，并锁定它的解析选项（同一路径重复声明以最后一次为准）。 */
