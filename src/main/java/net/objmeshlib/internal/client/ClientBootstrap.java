@@ -8,6 +8,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.objmeshlib.api.ObjMeshLib;
 import net.objmeshlib.api.ObjMeshManager;
+import net.objmeshlib.internal.client.attach.AttachmentClient;
 import net.objmeshlib.internal.client.preview.ModelPreview;
 import net.objmeshlib.internal.client.preview.PreviewCommands;
 import net.objmeshlib.internal.util.ObjLog;
@@ -44,8 +45,9 @@ public final class ClientBootstrap {
         registered = true;
         modBus.addListener(ClientBootstrap::onRegisterReloadListeners);
         NeoForge.EVENT_BUS.addListener(DebugConfigAutoSave::onClientTick);
+        AttachmentClient.register(modBus);
         registerPreview();
-        ObjLog.info("客户端监听已挂载：资源重载 + 调试配置节流落盘");
+        ObjLog.info("客户端监听已挂载：资源重载 + 调试配置节流落盘 + 挂点通路");
     }
 
     /** 只在开发环境挂 {@code /objpreview}：命令 + 世界内渲染时机。 */
@@ -69,5 +71,7 @@ public final class ClientBootstrap {
             // 使用方通过 ObjMeshLib.install(...) 换上了自定义实现，且它不监听重载 —— 只提示不报错
             ObjLog.warn("管理器 {} 不是 PreparableReloadListener，资源重载时不会自动刷新", manager.getClass());
         }
+        // 挂点表引用的网格要赶在第一趟重载前登记，否则进世界时还是空的
+        AttachmentClient.declareAssets(manager);
     }
 }

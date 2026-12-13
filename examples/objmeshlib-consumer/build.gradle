@@ -35,6 +35,7 @@ neoForge {
             // 开发期无人值守取证用（正式使用方不需要）：
             //   -PquickWorld=<存档目录名>  直连进世界
             //   -PdevAutoShot               进世界后自动 give 武器 + F2 截图（见 client.DevAutoScreenshot）
+            //   -PdevAttach                 挂点通路取证：自动手持/穿戴 + 开编辑器截图（见 client.DevAttachProbe）
             if (project.hasProperty('quickWorld')) {
                 // 用下划线代替空格，避开命令行传参丢空格的问题（如 New_World → New World）
                 programArguments.addAll '--quickPlaySingleplayer',
@@ -42,6 +43,9 @@ neoForge {
             }
             if (project.hasProperty('devAutoShot')) {
                 systemProperty 'consumermod.dev.autogive', 'true'
+            }
+            if (project.hasProperty('devAttach')) {
+                systemProperty 'consumermod.dev.attach', 'true'
             }
         }
     }

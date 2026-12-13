@@ -9,7 +9,7 @@
 
 面向 **NeoForge 1.21.1 / Minecraft 1.21.1 / Java 21** 的轻量底层 **OBJ / Blockbench `.bbmodel`**
 加载与渲染前置库（library mod，modId `objmeshlib`）。对外只暴露 `net.objmeshlib.api.*`，
-**自身不含任何 GUI**。
+**生产环境不往游戏里塞任何界面**。
 
 - 解析：OBJ+MTL、Blockbench `.bbmodel`、`.geo.json`（Bedrock）、原版 java model `.json`
   （含内嵌 base64 贴图自动解码注册）
@@ -17,6 +17,8 @@
 - 动画：本库自定义动画 JSON 的骨骼动画数学；`.bbmodel` 的 `animations[]` 内嵌动画自动接管
   （groups→骨骼、linear/step/catmullrom/bezier、`rotation_order`、逐骨骼 pivot）
 - 渲染：网格渲染器 + 物品/实体渲染辅助 + display 变换叠加 + 游戏内调试接口
+- 挂点：**一份 JSON 就能把模型拿在手上 / 穿在身体骨骼上并着色**（`kind=held` / `kind=armor`），
+  使用方零 Java 代码；开发期按 K 开游内挂点编辑器边拖边看（见接入教程 §9）
 
 > **想把 ObjMeshLib 作为你模组的前置库？** 看 👉 **[接入教程](docs/接入教程.md)**
 

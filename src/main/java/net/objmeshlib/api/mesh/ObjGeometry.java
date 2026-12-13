@@ -162,6 +162,63 @@ public final class ObjGeometry {
         return out;
     }
 
+    /** 分组包围盒缓存。顶点数据本身不可变，这里只缓存派生结果，因此并发读安全。 */
+    private final java.util.Map<Integer, ObjBounds> groupBounds = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 单个分组的轴对齐包围盒（按三角形索引实际引用的顶点算，不掺其它分组）。
+     *
+     * <p>挂点编辑器需要「让某个分组绕它自己的中心旋转」，而整模 {@link #bounds()} 会把
+     * 相邻四肢的顶点也算进去，导致中心偏到手掌；这里给的是分组级精确值。
+     *
+     * @param groupIndex {@link #groups()} 的下标
+     * @return 下标越界或该分组没有三角形时返回 {@link ObjBounds#EMPTY}
+     */
+    public ObjBounds boundsOfGroup(int groupIndex) {
+        if (groupIndex < 0 || groupIndex >= this.groups.size()) {
+            return ObjBounds.EMPTY;
+        }
+        ObjBounds cached = this.groupBounds.get(groupIndex);
+        if (cached != null) {
+            return cached;
+        }
+        ObjBounds computed = computeGroupBounds(this.groups.get(groupIndex));
+        this.groupBounds.put(groupIndex, computed);
+        return computed;
+    }
+
+    /** 同 {@link #boundsOfGroup(int)}，按分组名查找（重名取第一个）。 */
+    public ObjBounds boundsOfGroup(String name) {
+        for (int i = 0; i < this.groups.size(); i++) {
+            if (this.groups.get(i).name().equals(name)) {
+                return boundsOfGroup(i);
+            }
+        }
+        return ObjBounds.EMPTY;
+    }
+
+    private ObjBounds computeGroupBounds(ObjMaterialGroup group) {
+        int[] indices = group.triangleIndices();
+        if (indices.length == 0) {
+            return ObjBounds.EMPTY;
+        }
+        float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+        for (int index : indices) {
+            int o = vertexOffset(index);
+            float x = this.vertices[o];
+            float y = this.vertices[o + 1];
+            float z = this.vertices[o + 2];
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (z < minZ) minZ = z;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+            if (z > maxZ) maxZ = z;
+        }
+        return new ObjBounds(new Vector3f(minX, minY, minZ), new Vector3f(maxX, maxY, maxZ));
+    }
+
     /** 收集去重后的材质列表，供外部预热 RenderType / 纹理。 */
     public List<ObjMaterial> distinctMaterials() {
         List<ObjMaterial> out = new ObjectArrayList<>();

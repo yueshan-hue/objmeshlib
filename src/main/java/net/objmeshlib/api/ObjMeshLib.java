@@ -1,6 +1,7 @@
 package net.objmeshlib.api;
 
 import net.minecraft.resources.ResourceLocation;
+import net.objmeshlib.api.attach.ObjAttachmentStore;
 import net.objmeshlib.api.debug.DebugConfigStore;
 import net.objmeshlib.api.render.ObjItemRenderHelper;
 import net.objmeshlib.api.render.ObjMeshRenderer;
@@ -43,6 +44,8 @@ public final class ObjMeshLib {
     private static volatile ObjMeshManager meshes;
     @Nullable
     private static volatile DebugConfigStore debugStore;
+    @Nullable
+    private static volatile ObjAttachmentStore attachments;
 
     private ObjMeshLib() {
     }
@@ -115,6 +118,42 @@ public final class ObjMeshLib {
                 debugStore = new DebugConfigStore(defaultConfigDir());
             }
             return debugStore;
+        }
+    }
+
+    /**
+     * 武器 / 护甲挂点表（对应 {@code config/objmeshlib_attachments.json}）。
+     *
+     * <p>使用方零 Java 代码：把模型放进资源包、往这张表里写一条规则即可让网格挂到手上或
+     * 身体骨骼上；游戏内的挂点编辑器与 {@code /objattach} 命令改的都是这同一份对象。
+     */
+    public static ObjAttachmentStore attachments() {
+        ObjAttachmentStore store = attachments;
+        if (store != null) {
+            return store;
+        }
+        synchronized (LOCK) {
+            if (attachments == null) {
+                attachments = new ObjAttachmentStore(defaultConfigDir());
+            }
+            return attachments;
+        }
+    }
+
+    /** 已经创建过的挂点表；没创建过返回 {@code null}（不触发懒加载）。 */
+    @Nullable
+    public static ObjAttachmentStore attachmentsIfPresent() {
+        return attachments;
+    }
+
+    /**
+     * 挂点表有未落盘的改动时立即写盘。
+     * 内部的 tick 节流与本方法共用 {@link ObjAttachmentStore#save()}，重复调用无副作用。
+     */
+    public static void flushAttachmentsIfDirty() {
+        ObjAttachmentStore store = attachments;
+        if (store != null && store.isDirty()) {
+            store.save();
         }
     }
 

@@ -396,6 +396,97 @@ public final class ObjInstance {
                 effectiveOptions(override));
     }
 
+    /**
+     * 只画一个分组（按 {@link net.objmeshlib.api.mesh.ObjMaterialGroup#name()} 匹配，重名取第一个）。
+     *
+     * <p>护甲/挂点通路必需：身体每个部件（头、胸、双臂…）要在不同的骨骼坐标系下各画一部分几何，
+     * 而 {@link #render} 一次画完整模，无法按部件拆。分组不存在时静默跳过。
+     *
+     * @return 是否真的提交了三角形（名字没命中时返回 false，便于调试面板提示）
+     */
+    public boolean renderGroup(
+            String groupName,
+            PoseStack poseStack,
+            MultiBufferSource buffers,
+            int light,
+            int overlay,
+            @Nullable ObjRenderOptions override
+    ) {
+        ObjGeometry geometry = geometry();
+        if (geometry == null) {
+            return false;
+        }
+        java.util.List<net.objmeshlib.api.mesh.ObjMaterialGroup> groups = geometry.groups();
+        boolean found = false;
+        for (int i = 0, n = groups.size(); i < n; i++) {
+            if (groups.get(i).name().equals(groupName)) {
+                renderGroupAt(geometry, i, poseStack, buffers, light, overlay, override);
+                found = true;
+                // 不 break：同一个名字可能因为换材质被拆成多个分组
+            }
+        }
+        return found;
+    }
+
+    /** 同 {@link #renderGroup(String, PoseStack, MultiBufferSource, int, int, ObjRenderOptions)}，按下标指定。 */
+    public boolean renderGroup(
+            int groupIndex,
+            PoseStack poseStack,
+            MultiBufferSource buffers,
+            int light,
+            int overlay,
+            @Nullable ObjRenderOptions override
+    ) {
+        ObjGeometry geometry = geometry();
+        if (geometry == null || groupIndex < 0 || groupIndex >= geometry.groups().size()) {
+            return false;
+        }
+        renderGroupAt(geometry, groupIndex, poseStack, buffers, light, overlay, override);
+        return true;
+    }
+
+    private void renderGroupAt(
+            ObjGeometry geometry,
+            int groupIndex,
+            PoseStack poseStack,
+            MultiBufferSource buffers,
+            int light,
+            int overlay,
+            @Nullable ObjRenderOptions override
+    ) {
+        ObjRenderOptions base = override == null ? this.options : override;
+        ObjMeshLib.renderer().renderGroup(geometry, groupIndex, poseInterpolated(), poseStack, buffers, light,
+                overlay, base.withDebugTransform(debugTransformOrNull()));
+    }
+
+    /** 分组数量（挂点编辑器列候选用）。 */
+    public int groupCount() {
+        ObjGeometry geometry = geometry();
+        return geometry == null ? 0 : geometry.groups().size();
+    }
+
+    /** 第 {@code index} 个分组的名字（bbmodel 里 = cube 名）；越界返回空串。 */
+    public String groupName(int index) {
+        ObjGeometry geometry = geometry();
+        if (geometry == null || index < 0 || index >= geometry.groups().size()) {
+            return "";
+        }
+        return geometry.groups().get(index).name();
+    }
+
+    /**
+     * 第 {@code index} 个分组所绑的骨骼名（bbmodel 里 = 大纲的 cube group 名）；
+     * 无骨骼 / 越界返回空串。挂点通常想按骨骼为键，所以候选列表靠它去重。
+     */
+    public String boneNameOf(int index) {
+        ObjGeometry geometry = geometry();
+        if (geometry == null || index < 0 || index >= geometry.groups().size()) {
+            return "";
+        }
+        String bone = geometry.groups().get(index).boneName();
+        return bone == null ? "" : bone;
+    }
+
     /** 便捷重载：先推进动画再画，适合「每个 tick 更新一次 + 每帧渲染」的常规做法。 */
     public void tickAndRender(
             float deltaSeconds,

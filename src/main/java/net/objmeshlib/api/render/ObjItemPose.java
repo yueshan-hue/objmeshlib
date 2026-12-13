@@ -1,10 +1,13 @@
 package net.objmeshlib.api.render;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.api.distmarker.OnlyIn;
 import net.objmeshlib.api.mesh.ObjBounds;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3f;
 
 /**
@@ -107,6 +110,57 @@ public final class ObjItemPose {
         poseStack.translate(-anchorXw, -anchorYw, -anchorZw);
     }
 
+    /** 固定缩放倍数。 */
+    public float scale() {
+        return this.scale;
+    }
+
+    /** 自适应目标边长；{@code <=0} 表示关闭。 */
+    public float fitSize() {
+        return this.fitSize;
+    }
+
+    public float rotX() {
+        return this.rotX;
+    }
+
+    public float rotY() {
+        return this.rotY;
+    }
+
+    public float rotZ() {
+        return this.rotZ;
+    }
+
+    public float offsetX() {
+        return this.offsetX;
+    }
+
+    public float offsetY() {
+        return this.offsetY;
+    }
+
+    public float offsetZ() {
+        return this.offsetZ;
+    }
+
+    public float anchorX() {
+        return this.anchorX;
+    }
+
+    public float anchorY() {
+        return this.anchorY;
+    }
+
+    public float anchorZ() {
+        return this.anchorZ;
+    }
+
+    /** 是否抵消原版进 {@code renderByItem} 前的 {@code translate(-0.5)}。 */
+    public boolean neutralizesVanillaOffset() {
+        return this.neutralizeOffset;
+    }
+
     public Builder toBuilder() {
         return new Builder()
                 .scale(this.scale)
@@ -115,6 +169,83 @@ public final class ObjItemPose {
                 .offset(this.offsetX, this.offsetY, this.offsetZ)
                 .anchor(this.anchorX, this.anchorY, this.anchorZ)
                 .neutralizeVanillaOffset(this.neutralizeOffset);
+    }
+
+    // ------------------------------------------------------------------
+    // JSON 往返（挂点参考文件要能存得回、改得动）
+    // ------------------------------------------------------------------
+
+    /**
+     * 写成 JSON。约定用三元数组，方便手改：
+     * <pre>{@code {"scale":1.0,"fitSize":0.0,"rotation":[0,0,0],"offset":[0,0.1,0],"anchor":[0.5,0,0.5]}}</pre>
+     * 只输出与非默认值不同的字段，保持参考文件短。字段含义见 {@link Builder}。
+     */
+    public JsonObject toJson() {
+        JsonObject o = new JsonObject();
+        if (Math.abs(this.scale - 1.0F) > 1.0E-5F) {
+            o.addProperty("scale", round(this.scale));
+        }
+        if (this.fitSize > 0.0F) {
+            o.addProperty("fitSize", round(this.fitSize));
+        }
+        putVec(o, "rotation", this.rotX, this.rotY, this.rotZ, 0.0F);
+        putVec(o, "offset", this.offsetX, this.offsetY, this.offsetZ, 0.0F);
+        putVec(o, "anchor", this.anchorX, this.anchorY, this.anchorZ, 0.5F);
+        if (!this.neutralizeOffset) {
+            o.addProperty("neutralize", false);
+        }
+        return o;
+    }
+
+    /** 从 JSON 读回；缺字段取默认值，多余字段忽略（向前兼容）。{@code null} 即返回恒等姿态。 */
+    public static ObjItemPose fromJson(@Nullable JsonObject o) {
+        if (o == null) {
+            return IDENTITY;
+        }
+        Builder b = builder();
+        b.scale(num(o, "scale", 1.0F)).fitSize(num(o, "fitSize", 0.0F));
+        float[] rot = vec(o, "rotation", 0.0F);
+        b.rotation(rot[0], rot[1], rot[2]);
+        float[] off = vec(o, "offset", 0.0F);
+        b.offset(off[0], off[1], off[2]);
+        float[] anc = vec(o, "anchor", 0.5F);
+        b.anchor(anc[0], anc[1], anc[2]);
+        if (o.has("neutralize")) {
+            b.neutralizeVanillaOffset(o.get("neutralize").getAsBoolean());
+        }
+        return b.build();
+    }
+
+    private static void putVec(JsonObject o, String key, float x, float y, float z, float fallback) {
+        if (Math.abs(x - fallback) < 1.0E-5F && Math.abs(y - fallback) < 1.0E-5F && Math.abs(z - fallback) < 1.0E-5F) {
+            return;
+        }
+        com.google.gson.JsonArray a = new com.google.gson.JsonArray();
+        a.add(round(x));
+        a.add(round(y));
+        a.add(round(z));
+        o.add(key, a);
+    }
+
+    private static float[] vec(JsonObject o, String key, float fallback) {
+        float[] out = {fallback, fallback, fallback};
+        if (!o.has(key) || !o.get(key).isJsonArray()) {
+            return out;
+        }
+        com.google.gson.JsonArray a = o.getAsJsonArray(key);
+        for (int i = 0; i < 3 && i < a.size(); i++) {
+            JsonElement e = a.get(i);
+            out[i] = e == null || e.isJsonNull() ? fallback : e.getAsFloat();
+        }
+        return out;
+    }
+
+    private static float num(JsonObject o, String key, float fallback) {
+        return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsFloat() : fallback;
+    }
+
+    private static float round(float v) {
+        return Math.round(v * 10000.0F) / 10000.0F;
     }
 
     public static Builder builder() {

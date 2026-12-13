@@ -56,9 +56,12 @@ public final class ConsumerModClient {
         modBus.addListener(ConsumerModClient::onRegisterExtensions);
         // 动画时钟：库不会自己推进时间，使用方挑一个节奏调 update/tick 即可
         NeoForge.EVENT_BUS.addListener(ConsumerModClient::onClientTick);
-        // 仅开发期取证用：带 -Dconsumermod.dev.autogive=true 时才挂，正式使用方无副作用
+        // 仅开发期取证用：带对应属性时才挂，正式使用方无副作用
         if (Boolean.getBoolean("consumermod.dev.autogive")) {
             DevAutoScreenshot.register();
+        }
+        if (Boolean.getBoolean("consumermod.dev.attach")) {
+            DevAttachProbe.register();
         }
     }
 

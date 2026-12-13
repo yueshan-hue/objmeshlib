@@ -134,22 +134,43 @@ public final class CachedMeshBuffers {
         );
     }
 
-    /** 阶段二：真正建 VBO 并上传（渲染线程）。可以在上传前只跑过阶段一。 */
+    /**
+     * 阶段二：真正建 VBO 并上传（渲染线程）。
+     *
+     * <p><b>逐个 bind 是必须的，不是画蛇添足。</b>{@code VertexBuffer#upload} 内部只绑
+     * {@code GL_ARRAY_BUFFER} / {@code GL_ELEMENT_ARRAY_BUFFER} 再写数据，从不切换 VAO；
+     * 而「顶点属性指针」和「元素缓冲」都是 <i>绑定时被记录进当前 VAO</i> 的状态。少这一次
+     * {@code bind()}，属性会配到别人（通常是默认 VAO 0）名下，自己的 VAO 则既没有可用属性、
+     * 也没有索引缓冲，随后 {@code glDrawElements} 就在驱动里解引用空索引缓冲——NVIDIA 表现为
+     * {@code EXCEPTION_ACCESS_VIOLATION}，栈停在 {@code nvoglv64.dll}，Java 侧看不出任何异常。
+     * 原版 {@code ChunkRenderDispatcher} 那几处也都是 {@code bind()} 紧跟 {@code upload()}。
+     */
     public void upload() {
         if (this.buffers == null) {
             this.buffers = new VertexBuffer[this.geometry.groups().size()];
         }
         MeshData[] pending = this.pending;
+        if (pending == null) {
+            return;
+        }
+        boolean boundAny = false;
         for (int i = 0; i < this.buffers.length; i++) {
-            if (pending == null || i >= pending.length || pending[i] == null) {
+            if (i >= pending.length || pending[i] == null) {
                 continue;
             }
             if (this.buffers[i] == null) {
                 this.buffers[i] = new VertexBuffer(VertexBuffer.Usage.STATIC);
             }
+            this.buffers[i].bind();
             // upload 内部会 close 掉 MeshData，这里直接把所有权交出去
             this.buffers[i].upload(pending[i]);
             pending[i] = null;
+            boundAny = true;
+        }
+        if (boundAny) {
+            // 交还给原版：不要把我们刚建好的 VAO 留在绑定状态，否则下一批 BufferBuilder
+            // 顶点会写进这块静态网格的 VAO 里
+            VertexBuffer.unbind();
         }
     }
 
@@ -175,6 +196,8 @@ public final class CachedMeshBuffers {
                 }
             }
             this.buffers = null;
+            // 刚关掉的 VAO 有可能正是当前绑定的那块；留着绑定号就是野指针，必须先解绑
+            VertexBuffer.unbind();
         }
         if (this.pending != null) {
             for (int i = 0; i < this.pending.length; i++) {

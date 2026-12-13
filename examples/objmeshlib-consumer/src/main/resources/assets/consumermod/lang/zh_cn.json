@@ -1,4 +1,5 @@
 {
   "item.consumermod.sword": "热熔切割器",
+  "item.consumermod.cutter": "热熔切割器（纯 JSON 驱动）",
   "itemGroup.consumermod": "ObjMeshLib 示例"
 }
