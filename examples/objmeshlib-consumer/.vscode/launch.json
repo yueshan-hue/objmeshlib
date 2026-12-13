@@ -1,0 +1,27 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "request": "launch",
+      "name": "Client",
+      "presentation": {
+        "group": "Mod Development - ObjMeshLibConsumer",
+        "order": 0
+      },
+      "projectName": "ObjMeshLibConsumer",
+      "mainClass": "net.neoforged.devlaunch.Main",
+      "args": [
+        "@E:\\1.21.1obj预览\\examples\\objmeshlib-consumer\\build\\moddev\\clientRunProgramArgs.txt"
+      ],
+      "vmArgs": [
+        "@E:\\1.21.1obj预览\\examples\\objmeshlib-consumer\\build\\moddev\\clientRunVmArgs.txt",
+        "-Dfml.modFolders\u003dconsumermod%%E:\\1.21.1obj预览\\examples\\objmeshlib-consumer\\bin\\main"
+      ],
+      "cwd": "${workspaceFolder}\\run",
+      "env": {},
+      "console": "internalConsole",
+      "shortenCommandLine": "none"
+    }
+  ]
+}

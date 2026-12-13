@@ -1,0 +1,82 @@
+// ============================================================================
+// ObjMeshLib 使用方示例 —— 演示「别的模组如何接入本前置库，用它渲染自己的物品」。
+// 这是一个独立的 ModDevGradle 工程：只依赖随仓库附带的 objmeshlib jar，可离线构建。
+// 构建：.\gradlew.bat build --offline   （产出 build/libs/consumermod-1.0.0.jar）
+// 跑客户端：.\gradlew.bat runClient --offline
+// ============================================================================
+plugins {
+    id 'net.neoforged.moddev' version '2.0.144'
+}
+
+version = mod_version
+group = 'com.example.consumermod'
+
+base {
+    archivesName = mod_id
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+neoForge {
+    version = project.neoforge_version
+
+    runs {
+        client {
+            client()
+            gameDirectory = project.file('run')
+            // 开发期无人值守取证用（正式使用方不需要）：
+            //   -PquickWorld=<存档目录名>  直连进世界
+            //   -PdevAutoShot               进世界后自动 give 武器 + F2 截图（见 client.DevAutoScreenshot）
+            if (project.hasProperty('quickWorld')) {
+                // 用下划线代替空格，避开命令行传参丢空格的问题（如 New_World → New World）
+                programArguments.addAll '--quickPlaySingleplayer',
+                        project.property('quickWorld').toString().replace('_', ' ')
+            }
+            if (project.hasProperty('devAutoShot')) {
+                systemProperty 'consumermod.dev.autogive', 'true'
+            }
+        }
+    }
+
+    // 注意：neoForge.mods{} 只用于登记「本模组自己的源码 sourceSet」。
+    // 前置库 ObjMeshLib 是以 jar 依赖的形式加进 classpath 的（见下方 dependencies），
+    // ModDevGradle 会从运行期 classpath 自动识别带 neoforge.mods.toml 的 jar 并当作 mod 加载。
+    mods {
+        consumermod {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+dependencies {
+    // ★ 接入前置库的核心一行：把 objmeshlib jar 同时放上编译期与运行期 classpath。
+    //   - 编译期：拿到 net.objmeshlib.api.* 的类；
+    //   - 运行期：ModDevGradle 扫描到该 jar 里的 META-INF/neoforge.mods.toml，把它作为 mod 启动。
+    //   用 files(...) 引用本地 libs/ 目录，无需任何外网仓库，离线可复现。
+    implementation files("libs/objmeshlib-${project.objmeshlib_version}.jar")
+
+    // 可选：@Nullable 等注解（ObjMeshLib API 上有用到），NeoForge 传递也带，这里显式声明更稳。
+    compileOnly 'org.jetbrains:annotations:24.1.0'
+}
+
+// neoforge.mods.toml 里的 ${mod_version} / ${neoforge_version} 必须在打包前展开。
+processResources {
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand 'mod_version': project.mod_version,
+                'neoforge_version_range': '[21.1.0,)',
+                'minecraft_version_range': '[1.21.1,)'
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}

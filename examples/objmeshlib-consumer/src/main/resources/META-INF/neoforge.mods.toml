@@ -1,0 +1,38 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "MIT"
+issueTrackerURL = ""
+
+[[mods]]
+modId = "consumermod"
+version = "${mod_version}"
+displayName = "ObjMeshLib Consumer Example"
+authors = "example"
+description = '''
+演示其它模组如何把 ObjMeshLib 作为前置库，用 .bbmodel 渲染自定义武器物品。
+A sample mod that consumes ObjMeshLib and renders a .bbmodel weapon as an item.
+'''
+
+# —— 依赖 NeoForge 与 Minecraft 本体 ——
+[[dependencies.consumermod]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.0,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.consumermod]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,)"
+ordering = "NONE"
+side = "BOTH"
+
+# —— ★ 关键：把 ObjMeshLib 声明为强制前置库 ——
+# ordering = "AFTER" 保证本模组在前置库之后加载；缺失时加载器会给出友好报错。
+[[dependencies.consumermod]]
+modId = "objmeshlib"
+type = "required"
+versionRange = "[1.1.0,)"
+ordering = "AFTER"
+side = "BOTH"
