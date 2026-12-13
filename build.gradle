@@ -64,8 +64,11 @@ sourceSets.main.resources {
     srcDir 'src/generated/resources'
 }
 
-// neoforge.mods.toml 里的 ${mod_version} 必须在打包前展开，否则加载器会拿到字面量占位符
+// neoforge.mods.toml 里的 ${mod_version} 必须在打包前展开，否则加载器会拿到字面量占位符。
+// expand 的绑定不会自动进任务输入，只改 gradle.properties 时 processResources 会被判为
+// UP-TO-DATE 而留下旧版本号，所以这里显式登记一个输入属性。
 processResources {
+    inputs.property 'mod_version', project.mod_version
     filesMatching('META-INF/neoforge.mods.toml') {
         expand 'mod_version': project.mod_version
     }
