@@ -4,8 +4,10 @@
 [![NeoForge](https://img.shields.io/badge/NeoForge-21.1.265-FB782C)](https://neoforged.net)
 [![Java](https://img.shields.io/badge/Java-21-orange)](https://openjdk.org)
 [![License](https://img.shields.io/badge/License-MIT-yellow)](src/main/resources/META-INF/neoforge.mods.toml)
+[![Release](https://img.shields.io/github/v/release/yueshan-hue/objmeshlib?label=release&color=62B47C)](https://github.com/yueshan-hue/objmeshlib/releases/latest)
 
-> 仓库：**https://github.com/yueshan-hue/objmeshlib**
+> 仓库：**https://github.com/yueshan-hue/objmeshlib**  
+> 取成品的 jar：https://github.com/yueshan-hue/objmeshlib/releases/latest （`objmeshlib-1.1.0.jar` 单个文件即可运行）
 
 面向 **NeoForge 1.21.1 / Minecraft 1.21.1 / Java 21** 的轻量底层 **OBJ / Blockbench `.bbmodel`**
 加载与渲染前置库（library mod，modId `objmeshlib`）。对外只暴露 `net.objmeshlib.api.*`，
