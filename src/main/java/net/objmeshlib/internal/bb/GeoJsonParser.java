@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 import static net.objmeshlib.internal.bb.BbModelParser.*;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * Bedrock / GeckoLib {@code .geo.json} 几何解析器（内部实现）。
@@ -43,6 +44,7 @@ import static net.objmeshlib.internal.bb.BbModelParser.*;
  * 解析器通过 {@link GeoTextureResolver} 回调获取磁盘上的贴图 id，
  * 若为 {@code null} 则所有面走白图。
  */
+@ApiStatus.Internal
 public final class GeoJsonParser {
 
     /** 用于从磁盘定位并注册 geo 对应的外置贴图。 */

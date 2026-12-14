@@ -1,4 +1,4 @@
-# 启动开发期 dedicated server（gradle runServer）。
+﻿# 启动开发期 dedicated server（gradle runServer）。
 #
 # 同 run-client.ps1：环境交给 .ref\dev.ps1（E:\jdk21 / E:\gh2 / --offline），此处只做薄包装。
 # 服务端游戏目录在 build.gradle 里设成了 runs\server，且带 --nogui（日志直接打在终端）。

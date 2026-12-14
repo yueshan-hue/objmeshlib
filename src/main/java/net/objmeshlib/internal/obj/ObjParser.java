@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * OBJ + MTL 解析器（内部实现，使用方通过 {@link net.objmeshlib.api.ObjMeshManager} 间接调用）。
@@ -41,6 +42,7 @@ import java.util.Map;
  * 未知指令（{@code vp / l / p / curv / ...}）忽略；空 {@code f} 跳过；
  * 数字非法、索引越界抛 {@link ObjParseException}，由资源管理器隔离到单个文件而不是拖垮整次重载。
  */
+@ApiStatus.Internal
 public final class ObjParser {
     /** 一个面引用展开后的三个分量，仍是 OBJ 原始值（1 起始、可为负、0 表示缺省）。 */
     private record Corner(int pos, int uv, int normal) {

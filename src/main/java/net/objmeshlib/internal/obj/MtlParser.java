@@ -14,6 +14,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * MTL 解析器（内部实现）。
@@ -27,6 +28,7 @@ import java.util.Map;
  * {@code RenderType} 状态里惰性创建纹理并随资源重载自动释放，自己再管一份只会重复劳动。
  * 找不到对应 PNG 时记日志并把该贴图置空，模型退化为纯色。
  */
+@ApiStatus.Internal
 public final class MtlParser {
     private final ResourceManager resources;
     private final Map<String, ObjMaterial> out = new HashMap<>();
@@ -182,6 +184,7 @@ public final class MtlParser {
      * <pre>
      * textures/&lt;obj 目录&gt;/&lt;file&gt;   ← Blender / 常见手工摆放
      * &lt;obj 目录&gt;/&lt;file&gt;          ← 与 OBJ 同级
+     * textures/&lt;obj 目录去掉 models 段&gt;/&lt;file&gt; ← 原版资源包习惯（models/block ↔ textures/block）
      * textures/&lt;file&gt;              ← 贴图直接放在 textures 根
      * &lt;file&gt;                        ← 已经是完整路径
      * </pre>
@@ -223,9 +226,14 @@ public final class MtlParser {
     public static List<String> textureCandidates(String objPath, String normalizedTexture) {
         String dir = directoryOf(objPath);
         String fileName = normalizedTexture.substring(normalizedTexture.lastIndexOf('/') + 1);
-        List<String> out = new ArrayList<>(6);
+        List<String> out = new ArrayList<>(8);
         add(out, dir.isEmpty() ? "textures/" + normalizedTexture : "textures/" + dir + "/" + normalizedTexture);
         add(out, dir.isEmpty() ? normalizedTexture : dir + "/" + normalizedTexture);
+        String mirrored = mirroredTextureDir(dir);
+        if (mirrored != null) {
+            // models/block/foo.obj + map_Kd foo_tex.png -> textures/block/foo_tex.png
+            add(out, mirrored + "/" + fileName);
+        }
         add(out, "textures/" + fileName);
         add(out, fileName);
         if (normalizedTexture.startsWith("textures/")) {
@@ -234,6 +242,18 @@ public final class MtlParser {
             add(out, dir.isEmpty() ? stripped : dir + "/" + stripped);
         }
         return out;
+    }
+
+    /**
+     * {@code models/block -> textures/block}；{@code models -> textures}；
+     * 目录不在 {@code models} 下时返回 {@code null}（不参与镜像推导）。
+     */
+    @Nullable
+    private static String mirroredTextureDir(String objDir) {
+        if (objDir.equals("models")) {
+            return "textures";
+        }
+        return objDir.startsWith("models/") ? "textures/" + objDir.substring("models/".length()) : null;
     }
 
     private static void add(List<String> list, String value) {

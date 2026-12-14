@@ -33,6 +33,8 @@ public final class ObjGeometry {
     private final List<ObjMaterialGroup> groups;
     private final ObjBounds bounds;
     private final Stats stats;
+    /** true 表示这是「资源缺失 / 解析失败」的占位模型（missing model），不是真实空网格。 */
+    private final boolean missing;
     /** 源文件自带的动画（bbmodel 的 {@code animations[]}）；{@code null} 表示无。 */
     @Nullable
     private final net.objmeshlib.api.anim.AnimationResource embeddedAnimation;
@@ -41,8 +43,8 @@ public final class ObjGeometry {
         this(source, vertices, groups, bounds, stats, null);
     }
 
-    public ObjGeometry(ResourceLocation source, float[] vertices, List<ObjMaterialGroup> groups, ObjBounds bounds, Stats stats,
-            @Nullable net.objmeshlib.api.anim.AnimationResource embeddedAnimation) {
+    private ObjGeometry(ResourceLocation source, float[] vertices, List<ObjMaterialGroup> groups, ObjBounds bounds, Stats stats,
+            @Nullable net.objmeshlib.api.anim.AnimationResource embeddedAnimation, boolean missing) {
         if (vertices.length % STRIDE_FLOATS != 0) {
             throw new IllegalArgumentException("顶点数组长度必须是 " + STRIDE_FLOATS + " 的倍数");
         }
@@ -52,6 +54,12 @@ public final class ObjGeometry {
         this.bounds = bounds;
         this.stats = stats;
         this.embeddedAnimation = embeddedAnimation;
+        this.missing = missing;
+    }
+
+    public ObjGeometry(ResourceLocation source, float[] vertices, List<ObjMaterialGroup> groups, ObjBounds bounds, Stats stats,
+            @Nullable net.objmeshlib.api.anim.AnimationResource embeddedAnimation) {
+        this(source, vertices, groups, bounds, stats, embeddedAnimation, false);
     }
 
     /**
@@ -96,12 +104,26 @@ public final class ObjGeometry {
     }
 
     /**
-     * 空网格（资源缺失 / 解析失败时的占位）：没有顶点也没有分组，
+     * 空网格（真实存在但零顶点的模型）：没有顶点也没有分组，
      * 渲染器遇到它会安静地什么都不画。
      */
     public static ObjGeometry empty(ResourceLocation source) {
         return new ObjGeometry(source, new float[0], List.of(), ObjBounds.EMPTY,
                 new Stats(0, 0, 0, 0, 0, 0));
+    }
+
+    /**
+     * missing model：id 不存在 / 文件缺失 / 解析失败时的占位（几何上等同空网格，
+     * 但 {@link #isMissing()} 为 true，供使用方区分「模型真的是空的」和「加载失败」）。
+     */
+    public static ObjGeometry missing(ResourceLocation source) {
+        return new ObjGeometry(source, new float[0], List.of(), ObjBounds.EMPTY,
+                new Stats(0, 0, 0, 0, 0, 0), null, true);
+    }
+
+    /** 是否为本库生成的 missing model 占位。 */
+    public boolean isMissing() {
+        return this.missing;
     }
 
     /** 所有分组的三角形总数。 */

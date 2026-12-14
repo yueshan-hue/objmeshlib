@@ -21,7 +21,9 @@ import org.joml.Vector3f;
  * Blockbench 源工程若没写 {@code display}，物品模型会以它在建模软件里的原始朝向、单位和原点被画出来
  * （常见症状：铺满全屏、剑身朝下、手握在刃上）。本类按 {@link ObjBounds} 自动完成：
  * <ul>
- *     <li>{@link Builder#fitSize(float)}：把最长边等比缩放到目标方块数（与模型实际尺寸无关）；</li>
+ *     <li>{@link Builder#fitSize(float)}：把包围盒某一参考边等比缩放到目标方块数（默认最长边，可用
+ *         {@link Builder#fitSize(float, FitAxis)} 锁定高度/宽度/对角线）。这是<b>逐模型的启发式</b>，
+ *         不承诺跨模型通用占比；</li>
  *     <li>{@link Builder#anchor(float, float, float)}：指定「枢轴落在包围盒的哪个归一化位置」，
  *         例如 {@link Builder#anchorTop()} 让手握在模型顶端（剑柄端）而非正中；</li>
  *     <li>{@link Builder#rotation(float, float, float)}：绕 X/Y/Z 的欧拉角（度），用于翻正/倾斜；</li>
@@ -44,6 +46,7 @@ public final class ObjItemPose {
 
     private final float scale;
     private final float fitSize;
+    private final FitAxis fitAxis;
     private final float rotX;
     private final float rotY;
     private final float rotZ;
@@ -58,6 +61,7 @@ public final class ObjItemPose {
     private ObjItemPose(Builder b) {
         this.scale = b.scale;
         this.fitSize = b.fitSize;
+        this.fitAxis = b.fitAxis;
         this.rotX = b.rotX;
         this.rotY = b.rotY;
         this.rotZ = b.rotZ;
@@ -68,6 +72,39 @@ public final class ObjItemPose {
         this.anchorY = b.anchorY;
         this.anchorZ = b.anchorZ;
         this.neutralizeOffset = b.neutralizeOffset;
+    }
+
+    /**
+     * 自适应缩放所依据的参考维度：{@code fitSize} 会把这一维缩放到目标方块数，另两维随之等比变化。
+     */
+    public enum FitAxis {
+        /** 最长边（默认）：保证整体不超出目标尺寸，但对细长件与方块件的屏幕占比不一致。 */
+        LONGEST,
+        /** 包围盒对角线长度：比最长边更贴近「整体体量」，跨形状占比更均衡。 */
+        DIAGONAL,
+        /** 仅按 X（宽）归一。 */
+        WIDTH,
+        /** 仅按 Y（高）归一：适合武器按长度锁定。 */
+        HEIGHT,
+        /** 仅按 Z（深）归一。 */
+        DEPTH
+    }
+
+    /** 取 {@link FitAxis} 指定的参考长度；{@code LONGEST}/{@code DIAGONAL} 走组合量，其余取单轴。 */
+    private static float referenceExtent(Vector3f size, FitAxis axis) {
+        switch (axis) {
+            case WIDTH:
+                return size.x;
+            case HEIGHT:
+                return size.y;
+            case DEPTH:
+                return size.z;
+            case DIAGONAL:
+                return (float) Math.sqrt(size.x * size.x + size.y * size.y + size.z * size.z);
+            case LONGEST:
+            default:
+                return Math.max(size.x, Math.max(size.y, size.z));
+        }
     }
 
     /**
@@ -85,9 +122,9 @@ public final class ObjItemPose {
 
         float s = this.scale;
         if (this.fitSize > 0.0F) {
-            float longest = Math.max(size.x, Math.max(size.y, size.z));
-            if (longest > 1.0E-4F) {
-                s = this.fitSize / longest;
+            float ref = referenceExtent(size, this.fitAxis);
+            if (ref > 1.0E-4F) {
+                s = this.fitSize / ref;
             }
         }
 
@@ -164,7 +201,7 @@ public final class ObjItemPose {
     public Builder toBuilder() {
         return new Builder()
                 .scale(this.scale)
-                .fitSize(this.fitSize)
+                .fitSize(this.fitSize, this.fitAxis)
                 .rotation(this.rotX, this.rotY, this.rotZ)
                 .offset(this.offsetX, this.offsetY, this.offsetZ)
                 .anchor(this.anchorX, this.anchorY, this.anchorZ)
@@ -256,6 +293,7 @@ public final class ObjItemPose {
     public static final class Builder {
         private float scale = 1.0F;
         private float fitSize = 0.0F;
+        private FitAxis fitAxis = FitAxis.LONGEST;
         private float rotX = 0.0F;
         private float rotY = 0.0F;
         private float rotZ = 0.0F;
@@ -273,9 +311,18 @@ public final class ObjItemPose {
             return this;
         }
 
-        /** 把包围盒最长边缩放到该方块数；{@code <=0} 表示关闭、改用 {@link #scale(float)}。 */
+        /** 把包围盒<b>最长边</b>缩放到该方块数；{@code <=0} 表示关闭、改用 {@link #scale(float)}。 */
         public Builder fitSize(float blocks) {
+            return fitSize(blocks, FitAxis.LONGEST);
+        }
+
+        /**
+         * 把 {@code axis} 指定的参考维缩放到该方块数（另两维等比）；{@code blocks<=0} 关闭、改用
+         * {@link #scale(float)}。理由见类注释——归一化是逐模型的启发式，不承诺通用。
+         */
+        public Builder fitSize(float blocks, FitAxis axis) {
             this.fitSize = blocks;
+            this.fitAxis = axis == null ? FitAxis.LONGEST : axis;
             return this;
         }
 

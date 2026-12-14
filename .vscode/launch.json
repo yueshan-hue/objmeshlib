@@ -12,11 +12,11 @@
       "projectName": "ObjMeshLib",
       "mainClass": "net.neoforged.devlaunch.Main",
       "args": [
-        "@E:\\1.21.1obj预览\\build\\moddev\\clientRunProgramArgs.txt"
+        "@E:\\objdev\\build\\moddev\\clientRunProgramArgs.txt"
       ],
       "vmArgs": [
-        "@E:\\1.21.1obj预览\\build\\moddev\\clientRunVmArgs.txt",
-        "-Dfml.modFolders\u003dobjmeshlib%%E:\\1.21.1obj预览\\bin\\main"
+        "@E:\\objdev\\build\\moddev\\clientRunVmArgs.txt",
+        "-Dfml.modFolders\u003dobjmeshlib%%E:\\objdev\\bin\\main"
       ],
       "cwd": "${workspaceFolder}\\runs",
       "env": {},
@@ -34,11 +34,11 @@
       "projectName": "ObjMeshLib",
       "mainClass": "net.neoforged.devlaunch.Main",
       "args": [
-        "@E:\\1.21.1obj预览\\build\\moddev\\dataRunProgramArgs.txt"
+        "@E:\\objdev\\build\\moddev\\dataRunProgramArgs.txt"
       ],
       "vmArgs": [
-        "@E:\\1.21.1obj预览\\build\\moddev\\dataRunVmArgs.txt",
-        "-Dfml.modFolders\u003dobjmeshlib%%E:\\1.21.1obj预览\\bin\\main"
+        "@E:\\objdev\\build\\moddev\\dataRunVmArgs.txt",
+        "-Dfml.modFolders\u003dobjmeshlib%%E:\\objdev\\bin\\main"
       ],
       "cwd": "${workspaceFolder}\\run",
       "env": {},
@@ -56,11 +56,11 @@
       "projectName": "ObjMeshLib",
       "mainClass": "net.neoforged.devlaunch.Main",
       "args": [
-        "@E:\\1.21.1obj预览\\build\\moddev\\serverRunProgramArgs.txt"
+        "@E:\\objdev\\build\\moddev\\serverRunProgramArgs.txt"
       ],
       "vmArgs": [
-        "@E:\\1.21.1obj预览\\build\\moddev\\serverRunVmArgs.txt",
-        "-Dfml.modFolders\u003dobjmeshlib%%E:\\1.21.1obj预览\\bin\\main"
+        "@E:\\objdev\\build\\moddev\\serverRunVmArgs.txt",
+        "-Dfml.modFolders\u003dobjmeshlib%%E:\\objdev\\bin\\main"
       ],
       "cwd": "${workspaceFolder}\\runs\\server",
       "env": {},

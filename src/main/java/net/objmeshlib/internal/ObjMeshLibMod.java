@@ -6,6 +6,7 @@ import net.neoforged.fml.common.Mod;
 import net.objmeshlib.api.ObjMeshLib;
 import net.objmeshlib.internal.client.ClientBootstrap;
 import net.objmeshlib.internal.util.ObjLog;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * 模组入口（内部实现，使用方不需要引用）。
@@ -25,6 +26,7 @@ import net.objmeshlib.internal.util.ObjLog;
  * {@code modLoader="javafml"}，加载器要扫到一个带 {@code @Mod} 注解的入口类才会接纳本模组。
  */
 @Mod(ObjMeshLib.MOD_ID)
+@ApiStatus.Internal
 public final class ObjMeshLibMod {
     /**
      * @param modBus 本模组的事件总线（{@code RegisterClientReloadListenersEvent} 等在此触发）

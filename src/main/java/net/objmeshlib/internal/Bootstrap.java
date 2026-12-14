@@ -1,64 +1,32 @@
 package net.objmeshlib.internal;
 
-import net.minecraft.client.Minecraft;
-import net.objmeshlib.api.debug.DebugConfigStore;
-import net.objmeshlib.api.ObjMeshManager;
-import org.jetbrains.annotations.Nullable;
+import net.neoforged.fml.loading.FMLPaths;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.nio.file.Path;
 
 /**
- * 装配辅助（内部实现）。
+ * 侧安全的装配辅助（内部实现）。
  *
- * <p>职责：把「惰性造出全局唯一管理器」与「从哪里拿 {@code ResourceManager} / 配置目录」
- * 这些依赖 {@code Minecraft} 启动时序的琐碎细节集中在这里，{@code api.ObjMeshLib} 只负责持有单例。
- *
- * <p>{@link #newManager(DebugConfigStore)} 造的实例本身就是完整的：能懒加载、能缓存、能提供显存句柄。
- * 唯一需要额外动作的是「跟随原版资源重载」，那由
- * {@code internal.client.ClientBootstrap} 把它注册进
- * {@code RegisterClientReloadListenersEvent} 完成。
+ * <p>本类只允许引用两侧都存在的类（NeoForge / 原版通用层），
+ * 是「服务端零客户端类加载」约束的第一道防线：
+ * {@code Minecraft} / {@code TextureManager} 等资源获取逻辑全部在
+ * {@code internal.client.ClientBootstrap}，只被逻辑客户端路径触达。
  */
+@ApiStatus.Internal
 public final class Bootstrap {
     private Bootstrap() {
     }
 
-    /** 造管理器；{@code ResourceManager} 每次现场取，因此换资源包 / 重载都不会拿到陈引用。 */
-    public static ObjMeshManager newManager(DebugConfigStore debugStore) {
-        return new MeshManagerImpl(Bootstrap::resourceManager, debugStore);
-    }
-
-    /** 游戏根目录下的 {@code config}；拿不到 Minecraft 实例时退回当前工作目录。 */
-    public static Path configDir() {
-        Minecraft mc = instance();
-        if (mc != null && mc.gameDirectory != null) {
-            return mc.gameDirectory.toPath().resolve("config");
-        }
-        return Path.of("config");
-    }
-
-    @Nullable
-    public static Minecraft instance() {
-        try {
-            return Minecraft.getInstance();
-        } catch (RuntimeException | Error e) {
-            // 客户端尚未启动（例如服务端侧误用）
-            return null;
-        }
-    }
-
-    @Nullable
-    public static net.minecraft.server.packs.resources.ResourceManager resourceManager() {
-        Minecraft mc = instance();
-        return mc == null ? null : mc.getResourceManager();
-    }
-
     /**
-     * 原版纹理管理器。只在客户端已就绪时非空；注册 / 释放纹理必须在渲染线程调用
-     * （{@code AbstractTexture#release()} 内部会自行 {@code recordRenderCall} 兜底）。
+     * 配置目录（{@code <游戏根>/config}）。走 FML 的侧安全入口，
+     * 拿不到（例如 FML 尚未引导）时退回当前工作目录下的 {@code config}。
      */
-    @Nullable
-    public static net.minecraft.client.renderer.texture.TextureManager textureManager() {
-        Minecraft mc = instance();
-        return mc == null ? null : mc.getTextureManager();
+    public static Path configDir() {
+        try {
+            return FMLPaths.CONFIGDIR.get();
+        } catch (RuntimeException e) {
+            return Path.of("config");
+        }
     }
 }

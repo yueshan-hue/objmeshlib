@@ -30,6 +30,7 @@ import static net.objmeshlib.internal.bb.BbModelParser.bool;
 import static net.objmeshlib.internal.bb.BbModelParser.floatOr;
 import static net.objmeshlib.internal.bb.BbModelParser.safeFloat;
 import static net.objmeshlib.internal.bb.BbModelParser.text;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * {@code .bbmodel} 内嵌动画（{@code animations[]} + {@code groups[]}）的装载器（内部实现）。
@@ -72,6 +73,7 @@ import static net.objmeshlib.internal.bb.BbModelParser.text;
  * {@code LINEAR} 子采样（本地语料里 bezier 实际使用 0 处，只有残留句柄字段）；
  * {@code visibility / effect / particle} 记 debug 忽略。
  */
+@ApiStatus.Internal
 final class BbAnimationLoader {
     /** Blockbench 允许把某轴缩放动画到 0，纯 0 会让矩阵退化，钳到它自己用的极小值。 */
     private static final float MIN_SCALE = 1.0E-5F;

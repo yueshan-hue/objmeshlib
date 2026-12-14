@@ -16,6 +16,7 @@ import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 
 import java.util.List;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * 一份网格在显存里的驻留形态（内部实现）。
@@ -36,6 +37,7 @@ import java.util.List;
  * {@link #prebuild(ObjGeometry)} 只做 CPU 侧装箱（申请堆外内存，不碰 GL），可以在重载的异步线程跑；
  * {@link #upload()} / {@link #release()} 会创建/删除 GL 对象，必须在渲染线程。
  */
+@ApiStatus.Internal
 public final class CachedMeshBuffers {
     /** 烘进顶点的光照：全亮（block 15 + sky 15）。VBO 路径不做动态光照，见类注释。 */
     public static final int BAKED_LIGHT = 0x00F000F0;

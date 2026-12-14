@@ -29,6 +29,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * 自定义骨骼动画 JSON 的加载器（内部实现）。
@@ -74,6 +75,7 @@ import java.util.Map;
  *     <li>没写 {@code skeleton} 时自动生成一根 {@code root}，动画仍可驱动它做整体变换。</li>
  * </ul>
  */
+@ApiStatus.Internal
 public final class AnimationJsonLoader {
     public static final int SUPPORTED_FORMAT_VERSION = 1;
 

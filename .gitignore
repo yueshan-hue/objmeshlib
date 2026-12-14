@@ -5,6 +5,7 @@ build/
 # ---- 运行期本地数据（存档 / 日志 / 配置 / 截图，全部本地生成，勿入库）----
 run/
 runs/
+run-server/
 logs/
 
 # ---- 编译产物 ----
@@ -24,13 +25,17 @@ bin/
 
 # ---- 本机开发工具链（.ref）：只保留辅助 .ps1 脚本，其余不入库 ----
 # mc/ = 反编译的 Minecraft 原版参考源码（版权）；srcjar/ = 源 jar（版权 + 体积）；
-# pngcheck/ = 外部工具；probe/、tmp/、*.out = 探测/临时产物。
+# pngcheck/ = 外部工具；probe/、tmp/、*.out = 探测/临时产物；
+# *.png/*.txt/*.md = 截图/取证/临时文档，不代指向任何交付物。
 .ref/mc/
 .ref/srcjar/
 .ref/pngcheck/
 .ref/probe/
 .ref/tmp/
 .ref/*.out
+.ref/*.png
+.ref/*.txt
+.ref/*.md
 
 # ---- 系统 ----
 .DS_Store

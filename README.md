@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/yueshan-hue/objmeshlib?label=release&color=62B47C)](https://github.com/yueshan-hue/objmeshlib/releases/latest)
 
 > 仓库：**https://github.com/yueshan-hue/objmeshlib**  
-> 取成品的 jar：https://github.com/yueshan-hue/objmeshlib/releases/latest （`objmeshlib-1.1.0.jar` 单个文件即可运行）
+> 取成品的 jar：https://github.com/yueshan-hue/objmeshlib/releases/latest （`objmeshlib-1.2.0.jar` 单个文件即可运行）
 
 面向 **NeoForge 1.21.1 / Minecraft 1.21.1 / Java 21** 的轻量底层 **OBJ / Blockbench `.bbmodel`**
 加载与渲染前置库（library mod，modId `objmeshlib`）。对外只暴露 `net.objmeshlib.api.*`，
@@ -18,9 +18,14 @@
 - 缓存：按 `ResourceLocation` 常驻 VBO，顶点/显存跨实例共享
 - 动画：本库自定义动画 JSON 的骨骼动画数学；`.bbmodel` 的 `animations[]` 内嵌动画自动接管
   （groups→骨骼、linear/step/catmullrom/bezier、`rotation_order`、逐骨骼 pivot）
-- 渲染：网格渲染器 + 物品/实体渲染辅助 + display 变换叠加 + 游戏内调试接口
-- 挂点：**一份 JSON 就能把模型拿在手上 / 穿在身体骨骼上并着色**（`kind=held` / `kind=armor`），
-  使用方零 Java 代码；开发期按 K 开游内挂点编辑器边拖边看（见接入教程 §9）
+- 渲染：网格渲染器 + 物品 / 方块实体渲染辅助 + display 变换叠加 + 可持久化的调试配置（JSON）
+- 扩展：格式分派走 `api.load.IModelParser` SPI（`supports(ResourceLocation)` / `parse(...)`），
+  新增一种文件格式只需实现该接口并 `ObjMeshLib.registerParser(...)`，不改库核心
+
+> **接入方式**：库自身不注册任何模型 / 方块 / 物品，也不扫描命名空间。所有模型由调用方在
+> 自己的客户端初始化里显式登记：`ObjMeshLib.register(ResourceLocation)`（id 就是资源包真实
+> 路径，必须带扩展名）。专用服务端上这些登记只留在侧安全的待发队列，`meshes()` 返回 no-op，
+> 整个启动过程不加载任何客户端类。
 
 > **想把 ObjMeshLib 作为你模组的前置库？** 看 👉 **[接入教程](docs/接入教程.md)**
 
@@ -44,13 +49,14 @@
 .
 ├── build.gradle / settings.gradle / gradle.properties   # ModDevGradle 单模块工程
 ├── src/main/java/net/objmeshlib/
-│   ├── api/        # 对外稳定契约（mesh / anim / render / debug / math）
-│   └── internal/   # 实现细节（obj/bb 解析器、gpu、client 预览等），禁止被外部引用
+│   ├── api/        # 对外稳定契约（mesh / anim / render / debug / math / load）
+│   └── internal/   # 实现细节（obj/bb/load 解析器、gpu、client 装配），@ApiStatus.Internal，禁止被外部引用
 ├── src/main/resources/
 │   ├── META-INF/neoforge.mods.toml
-│   └── assets/objmeshlib/        # 自带示例：beacon.obj/.mtl、animations/example/beacon.json、white.png
+│   └── assets/objmeshlib/textures/white.png   # 仅库内部用的白色占位纹理（不带任何模型 / 示例资产）
 ├── docs/接入教程.md               # 使用方接入指南（含 FAQ）
 ├── examples/objmeshlib-consumer/  # 使用方示例 mod（libs/ 带库 jar，离线可构建；含内嵌动画演示）
+├── examples/aaa/                  # 外部验收 mod（命名空间 aaa：OBJ + 原版 JSON + bbmodel 动画）
 ├── run-client.ps1 / run-server.ps1                     # 根目录启动脚本（薄包装 dev.ps1）
 ├── runs/         # 客户端游戏目录（-PquickWorld 直连 runs/saves/<名>）
 └── .ref/         # 本机开发工具链（PowerShell 脚本 + mc 参考源码等），非运行时依赖
@@ -68,13 +74,14 @@
 | 目的 | 命令 |
 |---|---|
 | 编译 | `.\.ref\dev.ps1 compileJava` |
-| 打库 jar（产物 `build/libs/objmeshlib-1.1.0.jar`） | `.\.ref\dev.ps1 jar` |
-| 起客户端（默认直连 `preview` 存档，无人值守复验预览） | `.\run-client.ps1` |
-| 起客户端（进主菜单自选存档） | `.\run-client.ps1 -World ''` |
+| 打库 jar（产物 `build/libs/objmeshlib-1.2.0.jar`） | `.\.ref\dev.ps1 jar` |
+| 起客户端（库本体已不带任何演示内容，仅用于跑测试存档） | `.\run-client.ps1` |
 | 起服务端（`runs/server`，`--nogui`） | `.\run-server.ps1` |
 | 数据生成 | `.\.ref\dev.ps1 runData` |
 | 编译使用方示例 mod | `.\.ref\consumer.ps1 compileJava` |
 | 跑示例客户端（自动 give 武器 + 隔 1 秒连拍两张） | `.\.ref\consumer.ps1 runClient -PquickWorld=New_World -PdevAutoShot` |
+| 编译 / 跑外部验收 mod | `.\.ref\devproj.ps1 -ProjectDir E:\objdev\examples\aaa compileJava` / `.\.ref\aaarun.ps1` |
+| 外部验收 mod 起专用服（验证服务端零客户端类） | `.\.ref\devproj.ps1 -ProjectDir E:\objdev\examples\aaa runServer` |
 
 示例工程 `examples/objmeshlib-consumer` 是一个独立 ModDevGradle 工程，只靠 `libs/` 里的库 jar 接入；
 它的 `sword.bbmodel` 里写了一段 `animations[]`（2 秒循环的 `idle`），所以同时演示了
@@ -89,13 +96,25 @@ IDE 侧（`.vscode/launch.json`）另有 **Client / Data / Server** 三个运行
 
 ---
 
-## 开发期预览（自证工具）
+## 验收自证（无人值守）
 
-作为 mod 运行于 dev 环境时，会挂载 `/objpreview` 世界内预览命令：把磁盘上的 `.bbmodel` 或资源包里的
-网格直接画到玩家视线前，自动截帧 + 探针像素统计，方便核对模型是否正确上屏。动画同样能在游戏内逐帧取证：
-`clips` / `clip` / `atime` 拖时间轴，`asweep 0 2 4 6 8` 按秒数逐一定格截帧（也能把 `animSweep`
-直接写进 `config/objmeshlib_preview.json`，让客户端无人值守跑完整条曲线）。详见
-[接入教程 §10](docs/接入教程.md)。这是作者自测工具，不影响库的正常对外行为。
+`examples/aaa` 是一个只 import `net.objmeshlib.api` 的外部 mod，带 `-PdevShot` 跑客户端时，
+`AaaDevProbe` 会在进世界后自动摆下方块、打印库诊断（`registered` / `loaded` / `failed` /
+`uploadedMeshes` / `generation` / BE 渲染调用次数）、抓帧缓冲截图，然后依次完成：
+临时移走 `foo.obj` 并重载（应只出 missing model + 一条 warn，不崩）→ 还原并连续两次重载
+（模型不重、不丢、不泄漏）。这是作者自测工具，不影响库的正常对外行为。
+
+同一个 mod 用 `devproj.ps1 -ProjectDir E:\objdev\examples\aaa runServer` 起专用服：
+日志出现 `AAA Acceptance Test` + `ObjMeshLib 1.2.0` 且 `Done (8.302s)!`，
+整个启动链没有一条 `net.minecraft.client` 引用或异常——即「使用方 mod + 库 jar」
+在服务端也能安全加载（验收 C 的加强版证据）。
+
+动画（内嵌骨骼动画）由同一个 probe 一并取证：静态序列后它会摆下第三个方块
+`aaa:block/anim`（`anim.bbmodel`，真实工程样本：10 分组骨骼、working 剪辑 20 关键帧、
+4 秒循环、贴图全内嵌），自动播放 `working` 并连拍三帧；`.ref/animdiff.ps1` 做帧间像素差
+——实测运动帧间 2.8–5.8%、stop 后回绑定姿态差 9.8%、**F3+T 重载换代后再连拍仍有 3.6%
+差异**：动画缓存换代后 `ObjInstance.player()` 自动重建并把剪辑接回去，画面继续动。
+日志侧 `diagAnim` 打印 `bones=11 / clips=[...] / current=... / animationTime` 推进。
 
 ---
 

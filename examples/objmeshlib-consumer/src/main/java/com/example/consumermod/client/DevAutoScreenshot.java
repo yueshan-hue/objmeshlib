@@ -14,6 +14,7 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.objmeshlib.api.ObjInstance;
@@ -54,6 +55,8 @@ public final class DevAutoScreenshot {
     /** 窗口截图：同上。 */
     private static int winPending = -1;
     private static String winName;
+    /** 关卡阶段倒计时到点后，把窗口抓图推迟到同帧的 GUI 之后（那时第一人称手持物品才已入缓冲）。 */
+    private static boolean winGrabNextGui;
 
     private DevAutoScreenshot() {
     }
@@ -138,9 +141,21 @@ public final class DevAutoScreenshot {
         if (offPending > 0 && --offPending == 0) {
             grabOffscreen(mc, offName);
         }
+        // 窗口截图不能在此抓：第一人称手持物品是关卡渲染之后才画的，此刻主帧缓冲里还没有手。
+        // 倒计时到点只置标志，真正抠图放到同帧的 RenderGuiEvent.Post（手 + 物品 + HUD 都已入缓冲）。
         if (winPending > 0 && --winPending == 0) {
-            grabWindow(mc, winName);
+            winGrabNextGui = true;
         }
+    }
+
+    /** GUI 之后：主帧缓冲已含第一人称手持物品，此时抓才是玩家真正看到的那一帧。 */
+    @SubscribeEvent
+    public void onRenderGui(RenderGuiEvent.Post event) {
+        if (!winGrabNextGui) {
+            return;
+        }
+        winGrabNextGui = false;
+        grabWindow(Minecraft.getInstance(), winName);
     }
 
     /**

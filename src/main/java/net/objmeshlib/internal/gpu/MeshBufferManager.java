@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * VBO 缓存与生命周期管理（内部实现）。
@@ -27,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>缓存键是 {@link ObjGeometry#source()}（OBJ 的 {@link ResourceLocation}）。
  * 同一网格在缓存里只有一份，多个 {@code ObjInstance} 共用，各自维护自己的动画姿态矩阵。
  */
+@ApiStatus.Internal
 public final class MeshBufferManager {
     private final Map<ResourceLocation, CachedMeshBuffers> cache = new ConcurrentHashMap<>();
     private volatile boolean enabled = true;

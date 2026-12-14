@@ -2,6 +2,7 @@ package net.objmeshlib.internal.util;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * 库内统一日志出口。
@@ -12,6 +13,7 @@ import org.slf4j.LoggerFactory;
  * <p>约束：任何解析/渲染失败都<b>不允许</b>抛到原版重载流程外面，一律先记日志再降级，
  * 避免一个坏 OBJ 把整个资源重载拖崩。
  */
+@ApiStatus.Internal
 public final class ObjLog {
     private static final Logger LOG = LoggerFactory.getLogger("ObjMeshLib");
 

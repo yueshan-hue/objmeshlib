@@ -1,4 +1,4 @@
-# 启动开发期 Minecraft 客户端（gradle runClient）。
+﻿# 启动开发期 Minecraft 客户端（gradle runClient）。
 #
 # 为什么不自建环境、而是转交 .ref\dev.ps1：
 #   dev.ps1 会设好本机专用环境并强制 --offline，绕开两个已知坑——
@@ -7,11 +7,13 @@
 #   直接跑 gradlew 会中招，所以这里只做一层薄包装。
 #
 # 用法（PowerShell）：
-#   .\run-client.ps1                 # 默认直连 preview 存档，配合 /objpreview 可无人值守复验预览
-#   .\run-client.ps1 -World ''       # 进主菜单，自己手动选存档
-#   .\run-client.ps1 -World 别的存档名 # 直连 runs/<别的存档名> 下已存在的存档
+#   .\run-client.ps1                 # 进主菜单（本库不带任何模型，这里只用来冒烟启动）
+#   .\run-client.ps1 -World <存档名>  # 直连 runs/<存档名> 下已存在的存档
+#
+# 要看真实渲染效果，请跑 examples\aaa（验收 A/B/D/E 的无人值守取证就在那里）：
+#   .\gradlew runClient -PquickWorld=AaaTest -PdevShot   （在 examples/aaa 目录下）
 param(
-    [string] $World = 'preview'
+    [string] $World = ''
 )
 
 $dev = Join-Path $PSScriptRoot '.ref\dev.ps1'

@@ -1,0 +1,34 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "MIT"
+
+[[mods]]
+modId = "aaa"
+version = "${mod_version}"
+displayName = "AAA Acceptance Test"
+authors = "acceptance"
+description = '''
+External acceptance mod for ObjMeshLib: registers aaa:block/foo (OBJ) and aaa:block/bar (vanilla JSON)
+without touching the library itself.
+'''
+
+[[dependencies.aaa]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.0,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.aaa]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.aaa]]
+modId = "objmeshlib"
+type = "required"
+versionRange = "[1.2.0,)"
+ordering = "AFTER"
+side = "BOTH"

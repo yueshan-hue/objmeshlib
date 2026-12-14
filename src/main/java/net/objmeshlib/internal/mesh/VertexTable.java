@@ -4,6 +4,7 @@ import net.objmeshlib.api.math.ObjMath;
 import net.objmeshlib.api.mesh.ObjBounds;
 import net.objmeshlib.api.mesh.ObjGeometry;
 import org.joml.Vector3f;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * 交错顶点累加器 + 量化去重哈希表（内部实现）。
@@ -17,6 +18,7 @@ import org.joml.Vector3f;
  * 位置 / 法线 / UV 全部一致才复用同一顶点：三角形数量不变，只是顶点表变小。
  * 表结构是「链式开链」—— {@code table[bucket]} 存 index+1，0 为空桶。
  */
+@ApiStatus.Internal
 public final class VertexTable {
     private static final int INITIAL_BUCKETS = 1024;
     private static final int INITIAL_VERTICES = 64;

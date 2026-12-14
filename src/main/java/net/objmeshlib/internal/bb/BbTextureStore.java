@@ -7,6 +7,7 @@ import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.objmeshlib.api.ObjMeshLib;
+import net.objmeshlib.api.load.IModelTextures;
 import net.objmeshlib.internal.util.ObjLog;
 import org.jetbrains.annotations.Nullable;
 
@@ -18,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * {@code .bbmodel} 内嵌贴图的登记表（内部实现）。
@@ -46,9 +48,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * <h2>线程</h2>
  * {@link #resolve} 在重载的准备线程或命令线程调用（只写 {@link Map}，不碰 GL）；
  * {@link #install} / {@link #prune} / {@link #clear} 会创建或释放 GL 对象，
- * 必须在渲染线程调用（调用方分别是 {@code MeshManagerImpl#apply} 与预览的延后任务）。
+ * 必须在渲染线程调用（调用方是 {@code MeshManagerImpl#apply}）。
  */
-public final class BbTextureStore {
+@ApiStatus.Internal
+public final class BbTextureStore implements IModelTextures {
     /** 合成贴图所在的目录前缀，便于和真正的资源包纹理区分。 */
     private static final String PREFIX = "bb/";
 
@@ -140,34 +143,29 @@ public final class BbTextureStore {
     }
 
     /**
-     * 从磁盘 PNG 文件注册一张外置贴图（geo.json / java model 用），返回合成 id。
-     * 重复注册同一文件会覆盖旧字节并返回相同 id。
+     * {@link IModelTextures} 入口：登记一份内存 PNG 字节，返回合成贴图 id。
+     * id 含字节内容哈希，同一张图跨重载得到同一个键，不会重复堆积。
      */
+    @Override
     @Nullable
-    public ResourceLocation registerExternal(java.nio.file.Path pngFile) {
-        if (pngFile == null || !java.nio.file.Files.isRegularFile(pngFile)) {
+    public ResourceLocation put(@Nullable ResourceLocation modelSource, @Nullable String suggestedName, byte[] pngBytes) {
+        if (pngBytes == null || pngBytes.length < 8
+                || (pngBytes[0] & 0xFF) != 0x89 || pngBytes[1] != 'P' || pngBytes[2] != 'N' || pngBytes[3] != 'G') {
+            ObjLog.warn("登记的贴图不是合法 PNG（{} 字节），已忽略", pngBytes == null ? 0 : pngBytes.length);
             return null;
         }
-        try {
-            byte[] png = java.nio.file.Files.readAllBytes(pngFile);
-            if (png.length < 8 || (png[0] & 0xFF) != 0x89 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G') {
-                ObjLog.warn("外置贴图不是 PNG：{}", pngFile);
-                return null;
-            }
-            String bucket = Integer.toString(Math.abs(pngFile.toAbsolutePath().toString().hashCode()), 36);
-            String name = ascii(pngFile.getFileName().toString(), 40);
-            ResourceLocation id = ObjMeshLib.own(PREFIX + "ext/" + bucket + "/" + name);
-            embedded.put(id, png);
-            return id;
-        } catch (IOException e) {
-            ObjLog.warn("读取外置贴图失败 {}：{}", pngFile, e.toString());
-            return null;
+        String bucket = modelSource == null ? "unknown"
+                : Integer.toString(Math.abs(modelSource.toString().hashCode()), 36);
+        String name = ascii(suggestedName == null ? "" : suggestedName, 40);
+        if (name.isEmpty()) {
+            name = "tex";
         }
-    }
-
-    /** 只读快照，供预览 / 调试面板显示。 */
-    public Set<ResourceLocation> embeddedIds() {
-        return Set.copyOf(embedded.keySet());
+        // 内容短哈希：同模型同名但像素不同的两张图不会互相覆盖
+        String digest = Long.toString(
+                java.util.Arrays.hashCode(pngBytes) & 0xFFFFFFFFL, 16);
+        ResourceLocation id = ObjMeshLib.owned(PREFIX + bucket + "/" + name + "-" + digest);
+        embedded.put(id, pngBytes);
+        return id;
     }
 
     // ------------------------------------------------------------------
@@ -243,7 +241,7 @@ public final class BbTextureStore {
         if (name.isEmpty()) {
             name = "tex" + index;
         }
-        return ObjMeshLib.own(PREFIX + bucket + "/" + index + "-" + name);
+        return ObjMeshLib.owned(PREFIX + bucket + "/" + index + "-" + name);
     }
 
     /** 只留 {@code [a-z0-9._-]}，其余压成单个下划线；ResourceLocation 只接受这一小撮字符。 */

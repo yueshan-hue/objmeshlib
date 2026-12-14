@@ -35,17 +35,6 @@ public final class ConsumerMod {
     public static final DeferredItem<Item> SWORD =
             ITEMS.registerItem("sword", props -> new Item(props.stacksTo(1)));
 
-    /**
-     * 第二个演示物品：与 {@link #SWORD} 用的是同一份 {@code .bbmodel}，但客户端侧<b>一行 Java
-     * 都不写</b>——渲染完全由 {@code config/objmeshlib_attachments.json} 驱动。两个物品放在一起
-     * 就能对比「手写 IClientItemExtensions」与「数据驱动挂点表」两条通路是否画出同样的东西。
-     *
-     * <p>唯一的资源侧要求仍然不可避免：物品模型 JSON 得是 {@code "parent": "builtin/entity"}，
-     * 否则原版根本不会走自定义渲染器。见 {@code assets/consumermod/models/item/cutter.json}。
-     */
-    public static final DeferredItem<Item> CUTTER =
-            ITEMS.registerItem("cutter", props -> new Item(props.stacksTo(1)));
-
     // —— 创造标签页（方便进游戏直接拿到物品验证渲染）——
     public static final DeferredRegister<CreativeModeTab> TABS =
             DeferredRegister.create(Registries.CREATIVE_MODE_TAB, MOD_ID);
@@ -56,7 +45,6 @@ public final class ConsumerMod {
                     .icon(() -> new ItemStack(SWORD.get()))
                     .displayItems((params, output) -> {
                         output.accept(SWORD.get());
-                        output.accept(CUTTER.get());
                     })
                     .build());
 

@@ -2,6 +2,7 @@ package net.objmeshlib.internal.obj;
 
 import net.objmeshlib.api.ObjParseException;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * OBJ / MTL 的行内分词器（内部实现，不对外暴露）。
@@ -15,6 +16,7 @@ import org.jetbrains.annotations.Nullable;
  *
  * <p>复用同一个实例可避免每行新建数组：{@link #tokenize(String)} 返回的内部数组在下次调用前有效。
  */
+@ApiStatus.Internal
 public final class ObjTokenizer {
     private String[] tokens = new String[16];
     private int count;

@@ -69,6 +69,9 @@ public final class ObjInstance {
     @Nullable
     private ObjGeometry cachedGeometry;
 
+    /** 当前代数快照里取到的网格；仅用于同帧内复用，跨重载一律重新向管理器取。 */
+    private long cacheGeneration = -1L;
+
     private ObjInstance(ResourceLocation meshLocation, @Nullable ResourceLocation animationLocation, ObjRenderOptions options) {
         this.meshLocation = meshLocation;
         this.animationLocation = animationLocation;
@@ -103,10 +106,12 @@ public final class ObjInstance {
     /** 取网格（未加载会触发一次现场解析）。可能为 {@code null}：文件缺失或解析失败。 */
     @Nullable
     public ObjGeometry geometry() {
-        if (this.cachedGeometry != null) {
+        net.objmeshlib.api.ObjMeshManager manager = ObjMeshLib.meshes();
+        if (this.cachedGeometry != null && manager.generation() == this.cacheGeneration) {
             return this.cachedGeometry;
         }
-        this.cachedGeometry = ObjMeshLib.meshes().geometry(this.meshLocation);
+        this.cachedGeometry = manager.geometry(this.meshLocation);
+        this.cacheGeneration = manager.generation();
         return this.cachedGeometry;
     }
 
@@ -116,9 +121,13 @@ public final class ObjInstance {
         return geometry != null && geometry.vertexCount() > 0;
     }
 
-    /** 缓存失效（重载 / 主动 invalidate）后丢弃本地引用。 */
+    /**
+     * 丢弃本地网格引用。管理器已按重载代数自动失效，本方法只为兼容旧调用保留。
+     */
+    @Deprecated
     public void clearGeometryCache() {
         this.cachedGeometry = null;
+        this.cacheGeneration = -1L;
     }
 
     public ObjBounds bounds() {
@@ -164,7 +173,7 @@ public final class ObjInstance {
                 return external;
             }
         }
-        ObjGeometry geometry = this.cachedGeometry == null ? geometry() : this.cachedGeometry;
+        ObjGeometry geometry = geometry();
         return geometry == null ? null : geometry.embeddedAnimation();
     }
 

@@ -1,0 +1,79 @@
+// ============================================================================
+// AAA acceptance mod —— 验证「外部 mod 只用 net.objmeshlib.api 公共面接入库」，
+// 对应验收 A/B/D/E：aaa:block/foo（OBJ）与 aaa:block/bar（原版 JSON）同库并存。
+// 独立 ModDevGradle 工程：只依赖 libs/ 下的 objmeshlib jar，离线可构建。
+// 构建：gradlew build --offline；跑客户端：gradlew runClient --offline
+// ============================================================================
+plugins {
+    id 'net.neoforged.moddev' version '2.0.144'
+}
+
+version = mod_version
+group = 'net.aaa.testmod'
+
+base {
+    archivesName = mod_id
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+neoForge {
+    version = project.neoforge_version
+
+    runs {
+        client {
+            client()
+            gameDirectory = project.file('run')
+            // -PquickWorld=<存档目录名>  直连进世界（下划线代替空格）
+            // -PdevShot                  进世界后自动摆方块 + 截帧缓冲 + 打印诊断
+            if (project.hasProperty('quickWorld')) {
+                programArguments.addAll '--quickPlaySingleplayer',
+                        project.property('quickWorld').toString().replace('_', ' ')
+            }
+            if (project.hasProperty('devShot')) {
+                systemProperty 'aaa.dev.shot', 'true'
+            }
+        }
+        // 专用服务端跑法：游戏目录与客户端 run 分开，--nogui 把日志直接打在终端。
+        // 用来验证「使用 mod + 库 jar」在服务端整条加载链不触碰任何客户端类。
+        server {
+            server()
+            gameDirectory = project.file('run-server')
+            programArguments.addAll '--nogui'
+        }
+    }
+
+    mods {
+        aaa {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+dependencies {
+    // 唯一接入点：编译期 + 运行期都走 libs 里的库 jar，不触碰库源码。
+    implementation files("libs/objmeshlib-${project.objmeshlib_version}.jar")
+
+    compileOnly 'org.jetbrains:annotations:24.1.0'
+}
+
+processResources {
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand 'mod_version': project.mod_version,
+                'neoforge_version_range': '[21.1.0,)',
+                'minecraft_version_range': '[1.21.1,)'
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}

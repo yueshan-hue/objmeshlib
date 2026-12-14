@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * Blockbench {@code .bbmodel} 工程文件的几何加载器（内部实现）。
@@ -54,6 +55,7 @@ import java.util.Set;
  * 没有 {@code uv} 就给 (0.5, 0.5)；{@code box_uv:true}（盒展开 UV）暂不支持，
  * 会 warn 并按面铺满整张图。单个文件失败由 {@code MeshManagerImpl} 隔离。
  */
+@ApiStatus.Internal
 public final class BbModelParser {
     /** cube 的六个面名（与 Blockbench / 原版方块模型一致）。 */
     static final String[] CUBE_FACES = {"down", "up", "north", "south", "west", "east"};

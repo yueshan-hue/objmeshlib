@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 import static net.objmeshlib.internal.bb.BbModelParser.*;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * Java 方块/物品模型 {@code .json} 解析器（内部实现）。
@@ -54,6 +55,7 @@ import static net.objmeshlib.internal.bb.BbModelParser.*;
  * 元素 {@code rotation.rescale}（22.5°/45° 旋转时的轴向拉伸）暂未实现，
  * 遇到时按普通旋转处理；{@code shade}、{@code cullface} 不影响几何，忽略。
  */
+@ApiStatus.Internal
 public final class JavaModelParser {
 
     /** 用于将 textures 映射里的资源路径解析为已注册的 ResourceLocation。 */

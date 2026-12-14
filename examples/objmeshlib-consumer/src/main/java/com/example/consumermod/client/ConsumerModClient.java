@@ -28,7 +28,7 @@ import net.objmeshlib.api.ObjMeshLib;
  * {@code assets/consumermod/models/item/sword.json}。
  *
  * <p>本例的 {@code sword.bbmodel} 里写了 {@code animations[]}（一个 2 秒循环的 {@code idle}），
- * 所以顺带演示「内嵌动画零配置接管」：不需要 {@code declareAnimation()}，也不需要外部动画文件，
+ * 所以顺带演示「内嵌动画零配置接管」：不需要 {@code registerAnimation()}，也不需要外部动画文件，
  * 只要 {@code play(剪辑名)} + 每 tick {@code tick()}（见下方两处）。
  */
 @OnlyIn(Dist.CLIENT)
@@ -60,17 +60,14 @@ public final class ConsumerModClient {
         if (Boolean.getBoolean("consumermod.dev.autogive")) {
             DevAutoScreenshot.register();
         }
-        if (Boolean.getBoolean("consumermod.dev.attach")) {
-            DevAttachProbe.register();
-        }
     }
 
     /**
-     * 声明期：{@code RegisterClientReloadListenersEvent} 早于实际重载，正好用来登记预加载队列。
+     * 登记期：{@code RegisterClientReloadListenersEvent} 早于实际重载，正好用来登记预加载队列。
      * {@code .bbmodel} 不给选项时会自动套 {@code presetBlockbench()}（scale=1/16，不镜像 Z、不翻 V）。
      */
     private static void onClientReloadListeners(RegisterClientReloadListenersEvent event) {
-        ObjMeshLib.meshes().declare(SWORD_MODEL);
+        ObjMeshLib.register(SWORD_MODEL);
         shared = ObjMeshLib.instance(SWORD_MODEL);
         hooked = false;   // 重载后重新接一次内嵌动画
     }

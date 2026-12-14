@@ -28,12 +28,11 @@ neoForge {
     version = project.neoforge_version
 
     runs {
-        // 仅用于本库自带示例 / 单元测试性质的可视化验证
+        // 本库不带任何模型；这里的 runClient 只用于冒烟启动与库自身行为的可视化验证
         client {
             client()
             gameDirectory = project.file('runs')
-            // -PquickWorld=<存档目录名> 让 runClient 直连进世界，
-            // 配合 /objpreview snapauto 就能无人值守拿到渲染截图
+            // -PquickWorld=<存档目录名> 让 runClient 直连进世界（存档目录名，不是显示名）
             if (project.hasProperty('quickWorld')) {
                 programArguments.addAll '--quickPlaySingleplayer', project.property('quickWorld')
             }
