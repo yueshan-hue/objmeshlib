@@ -418,7 +418,13 @@ final class BbAnimationLoader {
         for (TargetSource target : source.targets) {
             GroupBind bind = bindOf(binds, target.uuid);
             Map<String, List<RawKey>> byChannel = new LinkedHashMap<>();
-            readKeyframes(target.json.get("keyframes"), byChannel);
+            Set<String> ignoredChannels = new LinkedHashSet<>();
+            readKeyframes(target.json.get("keyframes"), byChannel, ignoredChannels);
+            // 逐关键帧只收集不打印，每个骨骼聚合成一条，避免刷屏
+            if (!ignoredChannels.isEmpty()) {
+                ObjLog.warn("动画骨骼 {} 的通道 {} 本库不支持，已忽略（该骨骼这部分动画不会生效）",
+                        target.bone, ignoredChannels);
+            }
             if (byChannel.isEmpty()) {
                 continue;
             }
@@ -521,13 +527,13 @@ final class BbAnimationLoader {
         }
     }
 
-    private static void readKeyframes(@Nullable JsonElement raw, Map<String, List<RawKey>> out) {
+    private static void readKeyframes(@Nullable JsonElement raw, Map<String, List<RawKey>> out, Set<String> ignoredChannels) {
         if (raw == null || raw.isJsonNull()) {
             return;
         }
         if (raw.isJsonArray()) {
             for (JsonElement element : raw.getAsJsonArray()) {
-                readKey(element, null, out);
+                readKey(element, null, out, ignoredChannels);
             }
             return;
         }
@@ -549,7 +555,7 @@ final class BbAnimationLoader {
                     continue;
                 }
                 for (JsonElement element : entry.getValue().getAsJsonArray()) {
-                    readKey(element, entry.getKey(), out);
+                    readKey(element, entry.getKey(), out, ignoredChannels);
                 }
             }
             return;
@@ -567,11 +573,12 @@ final class BbAnimationLoader {
                     continue;
                 }
             }
-            readKey(kf, null, out);
+            readKey(kf, null, out, ignoredChannels);
         }
     }
 
-    private static void readKey(@Nullable JsonElement element, @Nullable String channelHint, Map<String, List<RawKey>> out) {
+    private static void readKey(@Nullable JsonElement element, @Nullable String channelHint,
+            Map<String, List<RawKey>> out, Set<String> ignoredChannels) {
         if (element == null || !element.isJsonObject()) {
             return;
         }
@@ -586,7 +593,7 @@ final class BbAnimationLoader {
                 // 继续
             }
             default -> {
-                ObjLog.debug("忽略不支持的动画通道 {}", channel);
+                ignoredChannels.add(channel);
                 return;
             }
         }

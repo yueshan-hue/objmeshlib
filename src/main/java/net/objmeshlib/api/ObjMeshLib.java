@@ -116,6 +116,22 @@ public final class ObjMeshLib {
         });
     }
 
+    /**
+     * 注册一个动画并指明提供骨架的配对几何（GeckoLib 的 {@code *.animation.json} + {@code *.geo.json}）。
+     *
+     * @param modelId 配对几何 id；{@code null} 表示动画文件自带骨架
+     */
+    public static void registerAnimation(ResourceLocation id, @Nullable ResourceLocation modelId) {
+        forward(m -> m.registerAnimation(id, modelId), () -> {
+            ObjMeshManager m = installed;
+            if (m != null) {
+                m.registerAnimation(id, modelId);
+            } else {
+                PENDING.add(() -> meshes().registerAnimation(id, modelId));
+            }
+        });
+    }
+
     /** 追加一个自定义格式解析器（见 {@link IModelParser}）。 */
     public static void registerParser(IModelParser parser) {
         forward(m -> m.registerParser(parser), () -> {

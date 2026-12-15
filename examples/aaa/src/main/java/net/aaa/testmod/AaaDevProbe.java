@@ -21,11 +21,17 @@ import java.nio.file.StandardCopyOption;
 /**
  * 仅开发期（-Daaa.dev.shot=true）的验收序列：摆方块 → 截图 → 删模型文件重载（验收 D）
  * → 还原并连续两次重载（验收 E）→ 动画取证（摆 anim 方块，多帧截图验证在动、
- * stop/play 切换、重载换代后动画仍在）。不属于接入示例，正式使用方不需要。
+ * stop/play 切换、重载换代后动画仍在）→ GeckoLib 通路取证（摆 coffin 方块，
+ * .geo.json 出骨架 + 配对 .animation.json 出剪辑）：先实时推进一轮，再用
+ * pause()+setTime() 把 open 的 0.6/1.05/1.5s 与 close 的 0.5/1.0s 逐一定格截图，
+ * 并把 lid 骨骼的局部欧拉角/位移打到日志，与关键帧手算值对照。
+ * 不属于接入示例，正式使用方不需要。
  */
 public final class AaaDevProbe {
     private static int tick;
     private static boolean done;
+    /** 取证完成后自行关客户端的倒计时；-1 表示不关。留着会占住 run/saves 的目录锁，下一轮 quickPlay 直接失败。 */
+    private static int quitCountdown = -1;
     private static int stage = 10;
     private static Path objFile;
     private static Path objBackup;
@@ -39,10 +45,15 @@ public final class AaaDevProbe {
 
     @SubscribeEvent
     public void onClientTick(ClientTickEvent.Post event) {
+        Minecraft mc = Minecraft.getInstance();
         if (done) {
+            if (quitCountdown >= 0 && ++quitCountdown > 40) {
+                quitCountdown = -1;
+                System.out.println("[aaa-dev] shutting client down to release the world lock");
+                mc.stop();
+            }
             return;
         }
-        Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.getConnection() == null) {
             return;
         }
@@ -171,6 +182,64 @@ public final class AaaDevProbe {
             case 150 -> {
                 if (tick >= 1410) {
                     shot(mc, "aaa_anim_reload_t2");
+                    stage = 170;
+                }
+            }
+            // —— GeckoLib 通路（coffin.geo.json + coffin.animation.json）——
+            case 170 -> {   // 先自播一轮，证明「实时推进」这条链是通的
+                if (tick >= 1470) {
+                    placeCoffin(mc);
+                    stage = 172;
+                }
+            }
+            case 172 -> {
+                if (tick >= 1482) {   // 0.6s：open 的前段，位移在动、旋转还未起
+                    diagGeo("geo-free");
+                    stage = 173;
+                }
+            }
+            // 之后全部 pause()+setTime() 定格取相位：截图与关键帧手算值一一对得上
+            case 173 -> {
+                if (tick >= 1492) {
+                    freeze(AaaClient.AaaBlockRenderer.lastGeo, 0.60F);
+                    diagGeo("geo-p060");
+                    shot(mc, "aaa_geo_p060");
+                    stage = 174;
+                }
+            }
+            case 174 -> {
+                if (tick >= 1502) {
+                    freeze(AaaClient.AaaBlockRenderer.lastGeo, 1.05F);
+                    diagGeo("geo-p105");
+                    shot(mc, "aaa_geo_p105");
+                    stage = 176;
+                }
+            }
+            case 176 -> {   // 末帧：hold_on_last_frame 应钉在 rot z=-50 / pos=(3,-19,0)
+                if (tick >= 1512) {
+                    freeze(AaaClient.AaaBlockRenderer.lastGeo, 1.50F);
+                    diagGeo("geo-p150");
+                    shot(mc, "aaa_geo_p150");
+                    stage = 178;
+                }
+            }
+            case 178 -> {   // 运行时换剪辑：close 中段（手算 rot z≈-0.12 / pos y≈0.50）
+                if (tick >= 1522) {
+                    ObjInstance lid = AaaClient.AaaBlockRenderer.lastGeo;
+                    if (lid != null) {
+                        lid.play("animation.coffin_close");
+                    }
+                    freeze(lid, 0.50F);
+                    diagGeo("geo-c050");
+                    shot(mc, "aaa_geo_c050");
+                    stage = 180;
+                }
+            }
+            case 180 -> {   // close 末帧回到闭合（手算 rot/pos 全 0）
+                if (tick >= 1532) {
+                    freeze(AaaClient.AaaBlockRenderer.lastGeo, 1.00F);
+                    diagGeo("geo-c100");
+                    shot(mc, "aaa_geo_close");
                     stage = 160;
                 }
             }
@@ -178,6 +247,7 @@ public final class AaaDevProbe {
                 if (tick >= 1450) {
                     diagAnim("anim-final");
                     done = true;
+                    quitCountdown = 0;
                     System.out.println("[aaa-dev] animation evidence collection done, client can be closed");
                 }
             }
@@ -185,6 +255,7 @@ public final class AaaDevProbe {
                 if (tick >= 2200) {
                     diagAnim("timeout-fallback");
                     done = true;
+                    quitCountdown = 0;
                 }
             }
         }
@@ -293,7 +364,98 @@ public final class AaaDevProbe {
         System.out.println("[aaa-dev] placed anim(bbmodel)@" + p);
     }
 
-    /** 动画诊断：几何侧（骨骼/剪辑） + 实例侧（当前剪辑/动画时间） + 管理器换代。 */
+    /** 摆 GeckoLib 通路方块：单独把相机给对齐，棺材比原先生成的方块宽得多。 */
+    private static void placeCoffin(Minecraft mc) {
+        BlockPos p = mc.player.blockPosition().north(5).west(9);
+        mc.level.setBlockAndUpdate(p, AaaMod.COFFIN.get().defaultBlockState());
+        mc.player.moveTo(p.getX() + 1.5, p.getY() + 6.0, p.getZ() + 14.0, 180.0F, 20.0F);
+        System.out.println("[aaa-dev] placed coffin(geo+animation)@" + p
+                + " cam=" + mc.player.getX() + "," + mc.player.getY() + "," + mc.player.getZ());
+    }
+
+    /**
+     * GeckoLib 通路取证：骨架只能来自几何的 {@code bones[]}，剪辑只能来自配对动画，
+     * 两边都打到日志才能证明「嫁接」而不是「各自为政」。
+     */
+    private static void diagGeo(String tag) {
+        ObjMeshManager mgr = ObjMeshLib.meshes();
+        ObjGeometry geo = mgr.geometry(AaaClient.COFFIN_MODEL);
+        String geoStr = geo == null ? "null" : (geo.isMissing() ? "missing"
+                : "groups=" + geo.groups().size() + " v=" + geo.vertexCount()
+                + " hasAnim=" + geo.hasAnimation()
+                + " bones=" + (geo.embeddedAnimation() == null ? -1
+                        : geo.embeddedAnimation().skeleton().boneCount()));
+        net.objmeshlib.api.anim.AnimationResource coffin = mgr.animation(AaaClient.COFFIN_ANIM);
+        String coffinStr = coffin == null ? "null"
+                : "bones=" + coffin.skeleton().boneCount() + " clips=" + coffin.clipNames()
+                + " open[" + describeClip(coffin.clip("animation.coffin_open"))
+                + "] close[" + describeClip(coffin.clip("animation.coffin_close")) + "]";
+        // chest 不摆放，只用来验 pre/post 把手、乱序关键帧与 animation.<对象>.<剪辑> 的短名映射
+        net.objmeshlib.api.anim.AnimationResource chest = mgr.animation(AaaClient.CHEST_ANIM);
+        String chestStr = chest == null ? "null"
+                : "bones=" + chest.skeleton().boneCount() + " clips=" + chest.clipNames()
+                + " opening[" + describeClip(chest.clip("animation.chest.opening"))
+                + "] short-closing[" + describeClip(chest.clip("closing")) + "]";
+        ObjInstance inst = AaaClient.AaaBlockRenderer.lastGeo;
+        String instStr = inst == null ? "no-render-yet"
+                : "hasAnim=" + inst.hasAnimation() + " clips=" + inst.clipNames()
+                + " current=" + inst.currentClip()
+                + " t=" + String.format("%.2f", inst.animationTime())
+                + " lid[" + describePose(inst, "lid") + "]";
+        System.out.println("[aaa-dev] " + tag
+                + " | coffinGeo=" + geoStr
+                + " | coffinAnim=" + coffinStr
+                + " | chestAnim=" + chestStr
+                + " | inst=" + instStr
+                + " | registeredAnims=" + mgr.registeredAnimations().size()
+                + " loadedAnims=" + mgr.loadedAnimations().size()
+                + " generation=" + mgr.generation()
+                + " failed=" + mgr.failedMeshes()
+                + " berCalls=" + AaaClient.AaaBlockRenderer.RENDER_CALLS.get());
+    }
+
+    /** 定格到指定秒：先暂停（{@code update} 不再推进），再 setTime 当场重算姿态。 */
+    private static void freeze(ObjInstance inst, float seconds) {
+        if (inst == null) {
+            return;
+        }
+        inst.pause();
+        inst.setTime(seconds);
+    }
+
+    /**
+     * 定格姿态取证：把 {@code bone} 的局部欧拉角与局部位移打出来，与
+     * {@code coffin.animation.json} 关键帧的手算线性插值值对照；对得上才说明
+     * 「轴序 XYZ + 符号 + position 是绕 pivot 的增量」这三条都成立。
+     */
+    private static String describePose(ObjInstance inst, String bone) {
+        net.objmeshlib.api.anim.SkeletonPose pose = inst.pose();
+        int i = pose.skeleton().boneIndex(bone);
+        if (i < 0) {
+            return "<no " + bone + ">";
+        }
+        org.joml.Vector3f e = net.objmeshlib.api.math.ObjMath.quaternionToEulerDegrees(pose.rotation(i));
+        org.joml.Vector3f t = pose.translation(i);
+        org.joml.Vector3f p = pose.skeleton().bindPivot(i);
+        return String.format(java.util.Locale.ROOT,
+                "rot=(%.2f,%.2f,%.2f) pos=(%.2f,%.2f,%.2f) pivot=(%.1f,%.1f,%.1f)",
+                e.x, e.y, e.z, t.x, t.y, t.z, p.x, p.y, p.z);
+    }
+
+    /** 剪辑摘要：时长 / 循环 / 轨道数 / 关键帧总数（关键帧全丢时 keys 会明显偏小）。 */
+    private static String describeClip(net.objmeshlib.api.anim.AnimationClip clip) {
+        if (clip == null) {
+            return "none";
+        }
+        int keys = 0;
+        for (net.objmeshlib.api.anim.BoneTrack track : clip.tracks()) {
+            keys += track.keyCount();
+        }
+        return "dur=" + String.format("%.2f", clip.durationSeconds())
+                + " loop=" + clip.loop() + " tracks=" + clip.tracks().size() + " keys=" + keys;
+    }
+
+    /** 动画诊断：几何侧（骨骼/剪辑）+ 实例侧（当前剪辑/动画时间）+ 管理器换代。 */
     private static void diagAnim(String tag) {
         ObjMeshManager mgr = ObjMeshLib.meshes();
         ObjGeometry anim = mgr.geometry(AaaClient.ANIM_MODEL);

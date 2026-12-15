@@ -33,7 +33,7 @@ import org.jetbrains.annotations.ApiStatus;
  *     <li>{@code texture_size}：[W, H] 像素，用于 UV 归一化（UV 值以 1/16 贴图为单位）。</li>
  *     <li>{@code textures}：名称→资源路径映射（如 {@code "0": "ns:item/xxx"}）。</li>
  *     <li>{@code elements[]}：{@code from}/{@code to}（0-16 方块空间）+ {@code faces} +
- *         可选 {@code rotation}（{@code origin}/{@code axis}/{@code angle}）。</li>
+ *         可选 {@code rotation}（{@code origin}/{@code axis}/{@code angle}/{@code rescale}）。</li>
  *     <li>每面 {@code uv}：{@code [x1, y1, x2, y2]}，单位为 1/16 贴图；
  *         实际像素 = uv * texture_size / 16。x1&gt;x2 表示 U 镜像。</li>
  *     <li>每面 {@code rotation}：0/90/180/270，按原版
@@ -192,6 +192,35 @@ public final class JavaModelParser {
     // elements → faces
     // ------------------------------------------------------------------
 
+    /**
+     * {@code rotation.rescale}（原版 1.20.2+）：绕轴转 θ 会让元素在另两个轴上的投影缩到
+     * {@code cosθ} 倍，原版把这两个轴各自乘回 {@code 1/cosθ}，使旋转件维持原来的占位尺寸。
+     * 没这个开关时，-45/-22.5/22.5/45 的旋转件会比原版小一圈（剑、法杖一类斜放的物品最明显）。
+     *
+     * <p>原版的缩放加在旋转<b>之后</b>的世界轴上；但这里三个分量只有旋转轴那一个是 1、
+     * 另两个相等，与单轴旋转矩阵可交换（{@code S·R == R·S}），因此放进
+     * {@link GroupTransform} 的「先缩放后旋转」槽位结果完全一致。
+     *
+     * @param axisIndex 旋转轴下标（0=x / 1=y / 2=z）
+     * @return {@code null} 表示不缩放（未开 rescale，或角度逼近 ±90° 使系数发散）
+     */
+    @Nullable
+    private static float[] rescaleOf(JsonObject rot, float angle, int axisIndex) {
+        if (!bool(rot, "rescale", false)) {
+            return null;
+        }
+        float cos = (float) Math.cos(Math.toRadians(angle));
+        if (Math.abs(cos) < 1.0E-4F) {
+            // 原版只允许 0/±22.5/±45；走到这里说明是超出范围的角度，宁可不缩放也别乘出无穷大
+            ObjLog.warn("rotation.rescale 的角度 {}° 逼近 90°，缩放系数会发散，已忽略 rescale", angle);
+            return null;
+        }
+        float k = 1.0F / cos;
+        float[] scale = new float[]{k, k, k};
+        scale[axisIndex] = 1.0F;
+        return scale;
+    }
+
     private List<RawFace> collectFaces(JsonObject root, UvSpace uvSpace) {
         JsonArray elements = arrayOrNull(root, "elements");
         if (elements == null || elements.isEmpty()) {
@@ -229,13 +258,14 @@ public final class JavaModelParser {
                 if (angle != 0.0F && origin != null) {
                     // 转换为 GroupTransform: origin=旋转锚点, rotation=欧拉角
                     // 原版只对单轴旋转，等价于 GroupTransform 的 XYZ 欧拉（另外两个分量为 0）
-                    float rx = 0, ry = 0, rz = 0;
-                    switch (axis) {
-                        case "x" -> rx = angle;
-                        case "z" -> rz = angle;
-                        default -> ry = angle;
-                    }
-                    chain.add(new GroupTransform(origin, new float[]{rx, ry, rz}, null, null));
+                    int at = switch (axis) {
+                        case "x" -> 0;
+                        case "z" -> 2;
+                        default -> 1;
+                    };
+                    float[] euler = new float[3];
+                    euler[at] = angle;
+                    chain.add(new GroupTransform(origin, euler, null, rescaleOf(rot, angle, at)));
                 }
             }
 

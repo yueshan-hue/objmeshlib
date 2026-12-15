@@ -7,16 +7,21 @@ import com.google.gson.JsonParser;
 import net.minecraft.resources.ResourceLocation;
 import net.objmeshlib.api.ObjParseException;
 import net.objmeshlib.api.ObjParseOptions;
+import net.objmeshlib.api.anim.AnimationResource;
+import net.objmeshlib.api.anim.Skeleton;
 import net.objmeshlib.api.mesh.ObjGeometry;
 import net.objmeshlib.internal.util.ObjLog;
 import org.jetbrains.annotations.Nullable;
+import org.joml.Vector3f;
 
 import java.io.IOException;
 import java.io.Reader;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static net.objmeshlib.internal.bb.BbModelParser.*;
 import org.jetbrains.annotations.ApiStatus;
@@ -27,6 +32,11 @@ import org.jetbrains.annotations.ApiStatus;
  * <p>解析 {@code minecraft:geometry[].bones[]} 的骨骼-立方体层级，
  * 产出与 {@link BbModelParser} 相同的 {@link RawFace} 列表，再走同一套
  * {@link BbModelParser#build} 发射管线得到 {@link ObjGeometry}。
+ *
+ * <p>同时把 {@code bones[]} 的父子层级与 {@code pivot}/{@code rotation} 导出成
+ * {@link Skeleton}，以「只含骨架、不含剪辑」的 {@link AnimationResource} 形式挂到
+ * {@link ObjGeometry#embeddedAnimation()}，供外部动画 JSON 按骨骼名嫁接剪辑；
+ * 没有骨骼时不挂，静态件的语义不变。
  *
  * <h2>格式要点（format_version 1.12.0）</h2>
  * <ul>
@@ -89,9 +99,21 @@ public final class GeoJsonParser {
         }
         // 取第一个 geometry 条目（绝大多数文件只有一个）
         JsonObject geo = geometries.get(0).getAsJsonObject();
+        // 骨骼表只解析一次，几何与骨架共用，避免两条路径对同一文件理解不一致
+        Map<String, JsonObject> boneMap = readBones(geo, source);
         UvSpace uvSpace = readDescription(geo, source);
-        List<RawFace> faces = collectFaces(geo, uvSpace);
-        return build(source, options, faces, uvSpace);
+        List<RawFace> faces = collectFaces(boneMap, uvSpace);
+        return build(source, options, faces, uvSpace, embedded(boneMap, source));
+    }
+
+    /**
+     * 骨架包成「无剪辑」的内嵌动画：{@link ObjGeometry#hasAnimation()} 仍为 {@code false}，
+     * 使用方接了动画 JSON 之后才真的动起来。
+     */
+    @Nullable
+    private static AnimationResource embedded(Map<String, JsonObject> boneMap, ResourceLocation source) {
+        Skeleton skeleton = buildSkeleton(boneMap);
+        return skeleton == null ? null : new AnimationResource(source, skeleton, Map.of());
     }
 
     // ------------------------------------------------------------------
@@ -124,25 +146,37 @@ public final class GeoJsonParser {
     }
 
     // ------------------------------------------------------------------
+    // bones 表
+    // ------------------------------------------------------------------
+
+    /** {@code bones[]} → 保序的「骨骼名 → JSON」；无骨骼返回空表（当作静态件处理）。 */
+    private Map<String, JsonObject> readBones(JsonObject geo, ResourceLocation source) {
+        JsonArray bones = arrayOrNull(geo, "bones");
+        if (bones == null || bones.isEmpty()) {
+            ObjLog.warn("geo.json {} 没有 bones 数组，按静态模型处理", source);
+            return Map.of();
+        }
+        Map<String, JsonObject> boneMap = new LinkedHashMap<>();
+        for (JsonElement be : bones) {
+            if (!be.isJsonObject()) {
+                continue;
+            }
+            JsonObject bone = be.getAsJsonObject();
+            String name = text(bone, "name", null);
+            if (name == null) {
+                ObjLog.warn("geo.json {} 有条骨骼缺 name，已跳过", source);
+                continue;
+            }
+            boneMap.put(name, bone);
+        }
+        return boneMap;
+    }
+
+    // ------------------------------------------------------------------
     // bones → faces
     // ------------------------------------------------------------------
 
-    private List<RawFace> collectFaces(JsonObject geo, UvSpace uvSpace) {
-        JsonArray bones = arrayOrNull(geo, "bones");
-        if (bones == null || bones.isEmpty()) {
-            ObjLog.warn("geo.json 没有 bones 数组");
-            return List.of();
-        }
-        // 建立骨骼名 → 骨骼 JSON 映射
-        Map<String, JsonObject> boneMap = new LinkedHashMap<>();
-        for (JsonElement be : bones) {
-            if (!be.isJsonObject()) continue;
-            JsonObject bone = be.getAsJsonObject();
-            String name = text(bone, "name", null);
-            if (name != null) {
-                boneMap.put(name, bone);
-            }
-        }
+    private List<RawFace> collectFaces(Map<String, JsonObject> boneMap, UvSpace uvSpace) {
         List<RawFace> faces = new ArrayList<>();
         for (JsonObject bone : boneMap.values()) {
             String boneName = text(bone, "name", "bone");
@@ -185,6 +219,86 @@ public final class GeoJsonParser {
                 null,
                 null
         );
+    }
+
+    // ------------------------------------------------------------------
+    // bones → Skeleton
+    // ------------------------------------------------------------------
+
+    /**
+     * 骨骼表 → 骨架。
+     *
+     * <p>绑定姿态逐骨骼取 {@code pivot} + {@code rotation}，与 {@link #boneTransform}
+     * 烘焙顶点时用的变换同构（同为 {@code XYZ} 轴序、同为
+     * {@code T(pivot)·R·S·T(-pivot)}），所以 {@link Skeleton} 算出的逆绑定矩阵能精确
+     * 抵消已烘进顶点的绑定变换，动画不会错位。
+     *
+     * <p>{@link Skeleton.Builder} 要求「先父后子」，而 {@code bones[]} 不保证顺序，
+     * 故先重排；自引用 / 环 / 父不存在的挂到根，不抛异常。
+     *
+     * @return 无可用骨骼时返回 {@code null}
+     */
+    @Nullable
+    static Skeleton buildSkeleton(Map<String, JsonObject> boneMap) {
+        if (boneMap.isEmpty()) {
+            return null;
+        }
+        Skeleton.Builder builder = Skeleton.builder();
+        Set<String> added = new HashSet<>();
+        for (String name : orderParentsFirst(boneMap)) {
+            JsonObject bone = boneMap.get(name);
+            String parent = parentOf(bone, boneMap);
+            if (parent != null && !added.contains(parent)) {
+                // 环里的骨骼挂根：Builder 见「父尚未添加」会直接抛，宁可少一层父子关系也不能炸掉整副骨架
+                parent = null;
+            }
+            float[] pivot = floats(bone, "pivot", 3);
+            float[] rotation = floats(bone, "rotation", 3);
+            builder.bone(name, parent,
+                    new Vector3f(),
+                    rotation == null ? new Vector3f() : new Vector3f(rotation[0], rotation[1], rotation[2]),
+                    new Vector3f(1.0F, 1.0F, 1.0F),
+                    pivot == null ? null : new Vector3f(pivot[0], pivot[1], pivot[2]));
+            added.add(name);
+        }
+        return builder.build();
+    }
+
+    /** 把骨骼重排成「先父后子」；环上的成员留到最后，由调用方挂根。 */
+    private static List<String> orderParentsFirst(Map<String, JsonObject> boneMap) {
+        List<String> ordered = new ArrayList<>(boneMap.size());
+        Set<String> placed = new HashSet<>();
+        boolean progress = true;
+        while (progress && ordered.size() < boneMap.size()) {
+            progress = false;
+            for (String name : boneMap.keySet()) {
+                if (placed.contains(name)) {
+                    continue;
+                }
+                String parent = parentOf(boneMap.get(name), boneMap);
+                if (parent == null || placed.contains(parent)) {
+                    ordered.add(name);
+                    placed.add(name);
+                    progress = true;
+                }
+            }
+        }
+        for (String name : boneMap.keySet()) {
+            if (!placed.contains(name)) {
+                ordered.add(name);
+            }
+        }
+        return ordered;
+    }
+
+    /** 有效父名；缺省、自引用、父不在表中的均返回 {@code null}（挂根）。 */
+    @Nullable
+    private static String parentOf(JsonObject bone, Map<String, JsonObject> boneMap) {
+        String parent = text(bone, "parent", null);
+        if (parent == null || parent.equals(text(bone, "name", null)) || !boneMap.containsKey(parent)) {
+            return null;
+        }
+        return parent;
     }
 
     // ------------------------------------------------------------------

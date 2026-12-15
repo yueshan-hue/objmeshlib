@@ -30,9 +30,11 @@ import net.objmeshlib.api.ObjMeshLib;
  *     <li>{@code aaa:block/bar} —— 原版 JSON 模型（注册 id {@code aaa:models/block/bar.json}），验收 B；</li>
  *     <li>{@code aaa:block/anim} —— bbmodel 模型（注册 id {@code aaa:models/block/anim.bbmodel}），
  *         内嵌骨骼动画随网格加载，由 {@code ObjInstance.play/update} 驱动，动画验收。</li>
+ *     <li>{@code aaa:block/coffin} —— GeckoLib 通路（{@code .geo.json} 出骨架 +
+ *         配对的 {@code .animation.json} 出剪辑），动画验收。</li>
  * </ul>
  *
- * <p>三个方块都用 {@code RenderShape.INVISIBLE} + BlockEntity 渲染通路，
+ * <p>四个方块都用 {@code RenderShape.INVISIBLE} + BlockEntity 渲染通路，
  * 把模型完全交给库解析与绘制；库不预注册任何东西，注册发生在本 mod 客户端初始化里。
  */
 @Mod(AaaMod.MOD_ID)
@@ -68,17 +70,27 @@ public final class AaaMod {
                     .noOcclusion()
                     .noLootTable()));
 
+    /** GeckoLib 通路方块：骨架来自 coffin.geo.json，剪辑来自配对的 coffin.animation.json。 */
+    public static final DeferredHolder<Block, Block> COFFIN = BLOCKS.register("coffin",
+            () -> new LibModelBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.PODZOL)
+                    .noOcclusion()
+                    .noLootTable()));
+
     public static final DeferredHolder<Item, BlockItem> FOO_ITEM = ITEMS.register("foo",
             () -> new BlockItem(FOO.get(), new Item.Properties()));
     public static final DeferredHolder<Item, BlockItem> BAR_ITEM = ITEMS.register("bar",
             () -> new BlockItem(BAR.get(), new Item.Properties()));
     public static final DeferredHolder<Item, BlockItem> ANIM_ITEM = ITEMS.register("anim",
             () -> new BlockItem(ANIM.get(), new Item.Properties()));
+    public static final DeferredHolder<Item, BlockItem> COFFIN_ITEM = ITEMS.register("coffin",
+            () -> new BlockItem(COFFIN.get(), new Item.Properties()));
 
-    /** 三种方块共用一个 BE 类型；渲染时按所在方块挑模型 id。 */
+    /** 四种方块共用一个 BE 类型；渲染时按所在方块挑模型 id。 */
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<AaaBlockEntity>> FOO_BE =
             BLOCK_ENTITIES.register("foo_bar",
-                    () -> BlockEntityType.Builder.of(AaaBlockEntity::new, FOO.get(), BAR.get(), ANIM.get()).build(null));
+                    () -> BlockEntityType.Builder.of(AaaBlockEntity::new,
+                            FOO.get(), BAR.get(), ANIM.get(), COFFIN.get()).build(null));
 
     public static final DeferredHolder<CreativeModeTab, CreativeModeTab> TAB = TABS.register("tab",
             () -> CreativeModeTab.builder()
@@ -88,6 +100,7 @@ public final class AaaMod {
                         output.accept(FOO_ITEM.get());
                         output.accept(BAR_ITEM.get());
                         output.accept(ANIM_ITEM.get());
+                        output.accept(COFFIN_ITEM.get());
                     })
                     .build());
 
@@ -120,6 +133,11 @@ public final class AaaMod {
             ObjMeshLib.register(AaaClient.FOO_MODEL);   // aaa:block/foo  -> .obj
             ObjMeshLib.register(AaaClient.BAR_MODEL);   // aaa:block/bar  -> 原版 .json
             ObjMeshLib.register(AaaClient.ANIM_MODEL);  // aaa:block/anim -> bbmodel（内嵌骨骼动画）
+            // GeckoLib 通路：几何只出骨架，动画必须显式配对（库不按同名猜几何）
+            ObjMeshLib.register(AaaClient.COFFIN_MODEL);
+            ObjMeshLib.registerAnimation(AaaClient.COFFIN_ANIM, AaaClient.COFFIN_MODEL);
+            ObjMeshLib.register(AaaClient.CHEST_MODEL);
+            ObjMeshLib.registerAnimation(AaaClient.CHEST_ANIM, AaaClient.CHEST_MODEL);
             AaaClient.init(modBus);
         }
     }

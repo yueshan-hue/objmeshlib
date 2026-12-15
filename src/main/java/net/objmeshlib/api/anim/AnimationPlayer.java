@@ -34,6 +34,12 @@ public final class AnimationPlayer {
     @Nullable
     private AnimationClip previous;
     private float time;
+    /**
+     * 上一次 {@link #update} 时的时间，只用于帧内插值（「上一帧姿态」）。
+     * 不能用 {@link #previousTime} 顶替：那是剪辑切换时刻，拿它当插值起点会让
+     * 帧内比例把时间轴拉回切换前（严重时每一刻都往回跳一次）。
+     */
+    private float lastFrameTime;
     private float previousTime;
     private float fadeElapsed;
     private float fadeLength;
@@ -92,6 +98,7 @@ public final class AnimationPlayer {
 
     public void pause() {
         this.paused = true;
+        this.lastFrameTime = this.time;   // 冻结后不再拿上一帧姿态做插值
     }
 
     public void resume() {
@@ -120,6 +127,7 @@ public final class AnimationPlayer {
     /** 直接跳帧，用于调试 UI 拖动时间轴。 */
     public void setTime(float seconds) {
         this.time = seconds;
+        this.lastFrameTime = seconds;
         this.previous = null;
         this.fadeLength = 0.0F;
         if (this.current != null && seconds < this.current.durationSeconds()) {
@@ -146,6 +154,7 @@ public final class AnimationPlayer {
             if (this.finished) {
                 // 重播同一个已播完的剪辑：回到 0 秒重新开始
                 this.time = 0.0F;
+                this.lastFrameTime = 0.0F;
                 this.previous = null;
                 this.fadeLength = 0.0F;
                 this.fadeElapsed = 0.0F;
@@ -157,6 +166,7 @@ public final class AnimationPlayer {
         this.previousTime = this.time;
         this.current = next;
         this.time = 0.0F;
+        this.lastFrameTime = 0.0F;
         this.fadeLength = Math.max(0.0F, fadeSeconds);
         this.fadeElapsed = 0.0F;
         this.finished = false;
@@ -167,6 +177,7 @@ public final class AnimationPlayer {
         this.current = null;
         this.previous = null;
         this.time = 0.0F;
+        this.lastFrameTime = 0.0F;
         this.fadeLength = 0.0F;
         this.finished = false;
         this.pose.resetToBind();
@@ -190,12 +201,14 @@ public final class AnimationPlayer {
         if (this.paused || this.finished) {
             return;
         }
+        this.lastFrameTime = this.time;
         if (this.current != null) {
             this.time += deltaSeconds * this.speed * this.current.speed();
             if (!this.current.loop() && this.time >= this.current.durationSeconds()) {
                 // 单次动画播放完毕：时间钉在末帧并保留 current，姿态因此定格在最后一帧
                 // （blockbench 的 "once" / "hold" 就是这个语义）
                 this.time = this.current.durationSeconds();
+                this.lastFrameTime = this.time;
                 this.previous = null;
                 this.fadeLength = 0.0F;
                 this.finished = true;
@@ -225,7 +238,7 @@ public final class AnimationPlayer {
         }
         if (this.current != null) {
             float w = this.fadeLength <= 0.0F ? 1.0F : Math.min(1.0F, this.fadeElapsed / this.fadeLength);
-            this.current.apply(this.interpolated, ObjMath.lerp(this.previousTime, this.time, partial), w);
+            this.current.apply(this.interpolated, ObjMath.lerp(this.lastFrameTime, this.time, partial), w);
         }
         this.interpolated.update();
         return this.interpolated;

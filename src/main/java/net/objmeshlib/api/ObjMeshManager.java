@@ -27,6 +27,7 @@ import java.util.Set;
  * 本库自身不注册任何模型 / 方块 / 物品，也不扫描使用方的命名空间；
  * 所有 id 都由调用方在自己的客户端初始化里显式 {@code register}。
  * 格式分派完全由 {@link IModelParser} 链完成（见 {@link #registerParser}），
+ * 动画侧同样由格式链分派（见内部 {@code anim.AnimationFormat}），
  * 核心管线里没有按文件名分支的逻辑。
  *
  * <h2>生命周期</h2>
@@ -70,8 +71,21 @@ public interface ObjMeshManager {
      */
     void register(ResourceLocation id, IModelProvider provider);
 
-    /** 注册一个骨骼动画 JSON（自定义格式，解析见内部 AnimationJsonLoader 的文档）。 */
+    /** 注册一个自带骨架的动画 JSON（本库自定义格式）。 */
     void registerAnimation(ResourceLocation animationJson);
+
+    /**
+     * 注册一个动画并指明提供骨架的配对几何。
+     *
+     * <p>GeckoLib / Bedrock 的 {@code *.animation.json} 只写关键帧，骨骼在 {@code .geo.json}
+     * 的 {@code bones[]} 里，因此这类文件必须配对；库不做「按同名猜几何」的隐式推导。
+     * 配对时若 {@code modelId} 尚未注册，会顺带按该格式的默认选项登记它。
+     *
+     * @param modelId 配对几何的 id；{@code null} 表示动画文件自带骨架
+     */
+    default void registerAnimation(ResourceLocation animationJson, @Nullable ResourceLocation modelId) {
+        registerAnimation(animationJson);
+    }
 
     /**
      * 追加一个格式解析器（{@link IModelParser#priority()} 决定与内置解析器的先后）。
@@ -130,7 +144,11 @@ public interface ObjMeshManager {
         return discoverAnimations(ResourceLocation.fromNamespaceAndPath(namespace, directory));
     }
 
-    /** 扫描目录下的 {@code .json} 动画文件并逐个 {@link #registerAnimation}。 */
+    /**
+     * 扫描目录下的 {@code .json} 动画文件并逐个 {@link #registerAnimation}。
+     * GeckoLib 的 {@code *.animation.json} 也会被扫到，但批量扫描无法得知配对关系，
+     * 它们仍需使用方显式 {@link #registerAnimation(ResourceLocation, ResourceLocation)}。
+     */
     int discoverAnimations(ResourceLocation directory);
 
     /** @deprecated 用 {@link #registeredMeshes()}。 */

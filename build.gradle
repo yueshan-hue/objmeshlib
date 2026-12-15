@@ -17,6 +17,19 @@ java {
         languageVersion = JavaLanguageVersion.of(21) // MC 1.21.1 需要 Java 21
     }
     withSourcesJar()
+    // 公开前置库的开发者体验；同时借 javadoc 的 doclint 暴露悬空 {@link}（引用必须指向真实符号）
+    withJavadocJar()
+}
+
+// doclint 只放行「缺注释」类告警：本库不追求逐成员注释，但引用断链、HTML 语法错
+// 必须让构建失败，否则发布出去的 javadoc 会静默漏掉错误链接。
+tasks.named('javadoc') {
+    options.encoding = 'UTF-8'
+    options.docEncoding = 'UTF-8'
+    options.charSet = 'UTF-8'
+    options.addBooleanOption('Xdoclint:all,-missing', true)
+    // 离线构建：不去抓 external javadoc 的 package-list/element-list，联网会超时
+    options.links = []
 }
 
 repositories {

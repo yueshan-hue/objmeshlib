@@ -9,6 +9,7 @@ import net.minecraft.util.profiling.ProfilerFiller;
 import net.objmeshlib.api.ObjMeshManager;
 import net.objmeshlib.api.ObjParseOptions;
 import net.objmeshlib.api.anim.AnimationResource;
+import net.objmeshlib.api.anim.Skeleton;
 import net.objmeshlib.api.load.IModelContext;
 import net.objmeshlib.api.load.IModelParser;
 import net.objmeshlib.api.load.IModelProvider;
@@ -17,7 +18,7 @@ import net.objmeshlib.api.mesh.ObjGeometry;
 import net.objmeshlib.api.mesh.ObjMaterialGroup;
 import net.objmeshlib.api.render.ObjMeshRenderer;
 import net.objmeshlib.api.render.ObjRenderTypes;
-import net.objmeshlib.internal.anim.AnimationJsonLoader;
+import net.objmeshlib.internal.anim.AnimationFormat;
 import net.objmeshlib.internal.bb.BbTextureStore;
 import net.objmeshlib.internal.gpu.CachedMeshBuffers;
 import net.objmeshlib.internal.gpu.MeshBufferManager;
@@ -57,7 +58,7 @@ import java.util.function.Supplier;
  * {@link IModelProvider}（程序化模型优先），否则按 {@link IModelParser#priority()}
  * 降序取第一个 {@code supports} 命中的解析器；内置解析器在
  * {@link BuiltinModelParsers} 组装，新格式由 {@link #registerParser} 追加即可，
- * 本类不需要改动。
+ * 本类不需要改动。动画侧同理，由 {@link AnimationFormat} 链分派（见 {@link #pickAnimationFormat}）。
  *
  * <h2>为什么要先攒一代再整体换</h2>
  * prepare 阶段把解析结果与装箱缓冲写进 {@link Snapshot}，只有 apply（渲染线程）才替换
@@ -85,9 +86,14 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
     private final Map<ResourceLocation, ObjParseOptions> registered = new LinkedHashMap<>();
     private final Map<ResourceLocation, IModelProvider> providers = new LinkedHashMap<>();
     private final Set<ResourceLocation> registeredAnimations = new LinkedHashSet<>();
+    /** 动画 → 提供骨架的配对几何（GeckoLib 的骨骼写在 {@code .geo.json} 的 bones[] 里）。 */
+    private final Map<ResourceLocation, ResourceLocation> animationPartners = new LinkedHashMap<>();
 
     /** 解析器链，按 priority 降序；读多写极少，写发生在注册期主线程。 */
     private final List<IModelParser> parsers = new CopyOnWriteArrayList<>();
+
+    /** 动画格式链，表序即分派优先级；自定义格式靠 {@code supports} 恒真占住链尾。 */
+    private final List<AnimationFormat> animationFormats = AnimationFormat.builtIn();
 
     /** 运行期可见的当前一代数据（apply 时整体替换）。 */
     private final Map<ResourceLocation, ObjGeometry> meshes = new ConcurrentHashMap<>();
@@ -133,8 +139,22 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
     }
 
     @Override
-    public synchronized void registerAnimation(ResourceLocation animationJson) {
+    public void registerAnimation(ResourceLocation animationJson) {
+        registerAnimation(animationJson, null);
+    }
+
+    @Override
+    public synchronized void registerAnimation(ResourceLocation animationJson, @Nullable ResourceLocation modelId) {
         this.registeredAnimations.add(animationJson);
+        if (modelId == null) {
+            // 重新注册为「自带骨架」：把旧的配对关系一并清掉，避免换个文件覆盖时仍套用旧骨架
+            this.animationPartners.remove(animationJson);
+            return;
+        }
+        this.animationPartners.put(animationJson, modelId);
+        // 配对的几何没注册的话动画永远拿不到骨架，这里代登；putIfAbsent 以免覆盖
+        // 使用方已经显式指定的解析选项（register(id, options) 仍然以它为准）
+        this.registered.putIfAbsent(modelId, null);
     }
 
     @Override
@@ -289,10 +309,9 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
             return null;
         }
         try {
-            AnimationResource loaded = new AnimationJsonLoader(manager).load(animationJson);
+            AnimationResource loaded = loadQuietly(new AnimationSource(manager, null), animationJson);
             if (loaded == null) {
                 this.failed.add(animationJson);
-                ObjLog.warn("动画资源不存在，已降级为无动画（missing model）：{}", animationJson);
                 return null;
             }
             this.animations.put(animationJson, loaded);
@@ -446,6 +465,48 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
     }
 
     // ------------------------------------------------------------------
+    // 动画格式链分派
+    // ------------------------------------------------------------------
+
+    /** 取第一个 {@code supports} 命中的动画格式；自定义格式兜底，理论上不会返回 null。 */
+    @Nullable
+    private AnimationFormat pickAnimationFormat(ResourceLocation id) {
+        for (AnimationFormat format : this.animationFormats) {
+            try {
+                if (format.supports(id)) {
+                    return format;
+                }
+            } catch (RuntimeException e) {
+                ObjLog.warn("动画格式 {} 的 supports({}) 抛异常，已跳过：{}", format.getClass(), id, e.toString());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 分派并加载一个动画；失败只记日志并返回 {@code null}，由调用方归入失败集合，
+     * 绝不抛出异常（失败隔离口径与 {@link #resolveQuietly} 一致）。
+     */
+    @Nullable
+    private AnimationResource loadQuietly(AnimationSource source, ResourceLocation id) {
+        AnimationFormat format = pickAnimationFormat(id);
+        if (format == null) {
+            ObjLog.warn("没有任何动画格式认领 {}（已降级为无动画）", id);
+            return null;
+        }
+        try {
+            AnimationResource loaded = format.load(id, source);
+            if (loaded == null) {
+                ObjLog.warn("动画 {} 未能加载（文件缺失，或拿不到配对几何的骨架），已降级为无动画", id);
+            }
+            return loaded;
+        } catch (Exception e) {
+            ObjLog.warn("动画资源解析失败 {}: {}", id, e.getMessage());
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 重载：prepare（worker 线程解析） / apply（渲染线程上传）
     // ------------------------------------------------------------------
 
@@ -491,18 +552,14 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
         profiler.pop();
 
         profiler.push("objmeshlib:parse_animations");
-        AnimationJsonLoader loader = new AnimationJsonLoader(manager);
+        // 网格已在上面两道循环解析完，这里能直接从本代快照取到配对几何的骨架
+        AnimationSource source = new AnimationSource(manager, snapshot.meshes);
         for (ResourceLocation rl : animationRegistrationSnapshot()) {
-            try {
-                AnimationResource resource = loader.load(rl);
-                if (resource == null) {
-                    snapshot.failed.add(rl);
-                } else {
-                    snapshot.animations.put(rl, resource);
-                }
-            } catch (Exception e) {
+            AnimationResource resource = loadQuietly(source, rl);
+            if (resource == null) {
                 snapshot.failed.add(rl);
-                ObjLog.warn("动画资源解析失败 {}: {}", rl, e.getMessage());
+            } else {
+                snapshot.animations.put(rl, resource);
             }
         }
         profiler.pop();
@@ -661,6 +718,52 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
         public IModelTextures textures() {
             return MeshManagerImpl.this.bbTextures;
         }
+    }
+
+    /**
+     * 传给 {@link AnimationFormat} 的加载环境。
+     *
+     * <p>{@code staged} 非空表示正处于 prepare 阶段：骨架只从本代快照（其次上一代缓存）取，
+     * 不在 worker 线程额外触发一次解析；为空表示运行期懒加载，可以走 {@link #geometry} 补解析。
+     */
+    private final class AnimationSource implements AnimationFormat.Source {
+        private final ResourceManager resources;
+        @Nullable
+        private final Map<ResourceLocation, ObjGeometry> staged;
+
+        AnimationSource(ResourceManager resources, @Nullable Map<ResourceLocation, ObjGeometry> staged) {
+            this.resources = resources;
+            this.staged = staged;
+        }
+
+        @Override
+        public ResourceManager resources() {
+            return this.resources;
+        }
+
+        @Override
+        @Nullable
+        public Skeleton partnerSkeleton(ResourceLocation animationId) {
+            ResourceLocation modelId;
+            synchronized (MeshManagerImpl.this) {
+                modelId = MeshManagerImpl.this.animationPartners.get(animationId);
+            }
+            if (modelId == null) {
+                return null;
+            }
+            ObjGeometry geometry = this.staged == null
+                    ? MeshManagerImpl.this.geometry(modelId)
+                    : stagedOrCurrent(this.staged, modelId);
+            AnimationResource embedded = geometry == null ? null : geometry.embeddedAnimation();
+            return embedded == null ? null : embedded.skeleton();
+        }
+    }
+
+    /** prepare 阶段的取用口径：本代快照优先，否则回退到当前代缓存，都不触发新解析。 */
+    @Nullable
+    private ObjGeometry stagedOrCurrent(Map<ResourceLocation, ObjGeometry> staged, ResourceLocation id) {
+        ObjGeometry geometry = staged.get(id);
+        return geometry != null ? geometry : this.meshes.get(id);
     }
 
     private static String trimSlashes(String path) {

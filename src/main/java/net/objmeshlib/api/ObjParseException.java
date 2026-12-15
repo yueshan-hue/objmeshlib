@@ -10,7 +10,7 @@ import org.jetbrains.annotations.Nullable;
  * Checked 异常会把无谓的 {@code throws} 传染给使用方的接口。
  *
  * <p>但 {@code ObjMeshLib} 的「资源管理器」层不会让它冲出重载流程：
- * 单个文件解析失败会被记录进 {@link ObjMeshManager#failed()}，
+ * 单个文件解析失败会被记录进 {@link ObjMeshManager#failedMeshes()}，
  * 只影响该网格（返回 {@code null} 或兜底材质），其余资源照常加载。
  */
 public class ObjParseException extends RuntimeException {

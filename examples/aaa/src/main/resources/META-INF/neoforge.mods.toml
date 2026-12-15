@@ -29,6 +29,6 @@ side = "BOTH"
 [[dependencies.aaa]]
 modId = "objmeshlib"
 type = "required"
-versionRange = "[1.2.0,)"
+versionRange = "[1.3.0,)"
 ordering = "AFTER"
 side = "BOTH"
