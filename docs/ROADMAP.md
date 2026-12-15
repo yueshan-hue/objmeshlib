@@ -163,6 +163,16 @@ open `keys=9 dur=1.50 loop=false` / close `keys=8 dur=1.00`；chest 的乱序关
 把那一行改指 1.10.1、启动 Blockbench、再在 IDE 的 MCP 设置里重连 `blockbench` 即可跑通；
 由于惯例已由上表实证，此项降级为「可选的视觉抽查」，见 1.4.0。
 
+#### 发布记录（v1.3.0）
+
+源码提交 `e0186e9`（annotated tag `v1.3.0` 只指这一件），其后的文档提交 `a6aee96` /
+`c73d7bb` 不会移动 tag。发布四件资产：`jar` / `-sources.jar` / **`-javadoc.jar`**（本版起补上，
+`Xdoclint:all,-missing` + `options.links` 置空保持离线，零错误）/ `.zip`（三件 jar + README +
+接入教程 + INSTALL.txt，**不含 ROADMAP**）。`/releases/latest` 已指向 v1.3.0。
+
+注：构建产物里的 `objmeshlib-<ver>-javadoc.jar` 含 `internal` 包页面（javadoc 整个 sourceSet），
+暂时不筛——筛包会顺带屏蔽掉 `@ApiStatus.Internal` 那个可搜索的警示。
+
 ### 验收样本要求
 
 必须用**真实导出件**在游戏内比对，禁止凭文档推断轴向/UV/旋转顺序（既有教训）。
