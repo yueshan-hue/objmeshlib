@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/yueshan-hue/objmeshlib?label=release&color=62B47C)](https://github.com/yueshan-hue/objmeshlib/releases/latest)
 
 > 仓库：**https://github.com/yueshan-hue/objmeshlib**  
-> 取成品的 jar：https://github.com/yueshan-hue/objmeshlib/releases/latest （`objmeshlib-1.2.0.jar` 单个文件即可运行）
+> 取成品的 jar：https://github.com/yueshan-hue/objmeshlib/releases/latest （`objmeshlib-1.3.0.jar` 单个文件即可运行）
 
 面向 **NeoForge 1.21.1 / Minecraft 1.21.1 / Java 21** 的轻量底层 **OBJ / Blockbench `.bbmodel`**
 加载与渲染前置库（library mod，modId `objmeshlib`）。对外只暴露 `net.objmeshlib.api.*`，
@@ -17,7 +17,10 @@
   （含内嵌 base64 贴图自动解码注册）
 - 缓存：按 `ResourceLocation` 常驻 VBO，顶点/显存跨实例共享
 - 动画：本库自定义动画 JSON 的骨骼动画数学；`.bbmodel` 的 `animations[]` 内嵌动画自动接管
-  （groups→骨骼、linear/step/catmullrom/bezier、`rotation_order`、逐骨骼 pivot）
+  （groups→骨骼、linear/step/catmullrom/bezier、`rotation_order`、逐骨骼 pivot）；
+  GeckoLib / Bedrock 导出件走配对注册 `registerAnimation(animId, modelId)`——骨架取自
+  `.geo.json` 的 `bones[]`，剪辑取自 `.animation.json`（`post`/`pre`/`vector` 三种关键帧包装、
+  `lerp_mode`、`hold_on_last_frame`、全名 + 短名双登记），不依赖 GeckoLib
 - 渲染：网格渲染器 + 物品 / 方块实体渲染辅助 + display 变换叠加 + 可持久化的调试配置（JSON）
 - 扩展：格式分派走 `api.load.IModelParser` SPI（`supports(ResourceLocation)` / `parse(...)`），
   新增一种文件格式只需实现该接口并 `ObjMeshLib.registerParser(...)`，不改库核心
@@ -56,7 +59,7 @@
 │   └── assets/objmeshlib/textures/white.png   # 仅库内部用的白色占位纹理（不带任何模型 / 示例资产）
 ├── docs/接入教程.md               # 使用方接入指南（含 FAQ）
 ├── examples/objmeshlib-consumer/  # 使用方示例 mod（libs/ 带库 jar，离线可构建；含内嵌动画演示）
-├── examples/aaa/                  # 外部验收 mod（命名空间 aaa：OBJ + 原版 JSON + bbmodel 动画）
+├── examples/aaa/                  # 外部验收 mod（命名空间 aaa：OBJ + 原版 JSON + bbmodel 动画 + GeckoLib geo/animation）
 ├── run-client.ps1 / run-server.ps1                     # 根目录启动脚本（薄包装 dev.ps1）
 ├── runs/         # 客户端游戏目录（-PquickWorld 直连 runs/saves/<名>）
 └── .ref/         # 本机开发工具链（PowerShell 脚本 + mc 参考源码等），非运行时依赖
@@ -74,7 +77,8 @@
 | 目的 | 命令 |
 |---|---|
 | 编译 | `.\.ref\dev.ps1 compileJava` |
-| 打库 jar（产物 `build/libs/objmeshlib-1.2.0.jar`） | `.\.ref\dev.ps1 jar` |
+| 打库 jar（产物 `build/libs/objmeshlib-1.3.0.jar`） | `.\.ref\dev.ps1 jar` |
+| 出发布三件（jar + `-sources.jar` + `-javadoc.jar`） | `.\.ref\dev.ps1 assemble` |
 | 起客户端（库本体已不带任何演示内容，仅用于跑测试存档） | `.\run-client.ps1` |
 | 起服务端（`runs/server`，`--nogui`） | `.\run-server.ps1` |
 | 数据生成 | `.\.ref\dev.ps1 runData` |
@@ -105,7 +109,7 @@ IDE 侧（`.vscode/launch.json`）另有 **Client / Data / Server** 三个运行
 （模型不重、不丢、不泄漏）。这是作者自测工具，不影响库的正常对外行为。
 
 同一个 mod 用 `devproj.ps1 -ProjectDir E:\objdev\examples\aaa runServer` 起专用服：
-日志出现 `AAA Acceptance Test` + `ObjMeshLib 1.2.0` 且 `Done (8.302s)!`，
+日志出现 `AAA Acceptance Test` + `ObjMeshLib <当前库版本>` 且 `Done (8.302s)!`，
 整个启动链没有一条 `net.minecraft.client` 引用或异常——即「使用方 mod + 库 jar」
 在服务端也能安全加载（验收 C 的加强版证据）。
 
@@ -115,6 +119,12 @@ IDE 侧（`.vscode/launch.json`）另有 **Client / Data / Server** 三个运行
 ——实测运动帧间 2.8–5.8%、stop 后回绑定姿态差 9.8%、**F3+T 重载换代后再连拍仍有 3.6%
 差异**：动画缓存换代后 `ObjInstance.player()` 自动重建并把剪辑接回去，画面继续动。
 日志侧 `diagAnim` 打印 `bones=11 / clips=[...] / current=... / animationTime` 推进。
+
+GeckoLib 通路用同一套 probe 取证（真实导出件 `coffin.geo.json` + `coffin.animation.json`）：
+先实时推进一轮确认不是 20 倍速，再 `pause()` + `setTime()` 把 open 的 0.6/1.05/1.5s 与
+close 的 0.5/1.0s 逐一定格，五个相位的 `lid` 骨骼欧拉角/位移与对 JSON 关键帧手算的
+线性插值值**逐位吻合**（末帧 `rot=(0,0,-50) pos=(3,-19,0)`）；`bones=9` 等于 `bones[]` 条目数，
+`chest_entity` 的乱序关键帧（`7200` 写在最前）与 `pre`/`post` 双把手也都按声明处理。
 
 ---
 
@@ -127,6 +137,13 @@ IDE 侧（`.vscode/launch.json`）另有 **Client / Data / Server** 三个运行
   无需二次展开（只在 debug 级别记一条说明）。
 - 动画里的 Molang 与全局开关字段（`anim_time_update`、`rotation_global`、
   `quaternion_interpolation`、`visibility` 通道）不参与计算，忽略时记 debug 日志。
+  GeckoLib 导出件里的 Molang 分量同样**不求值**：能拆出数字的分量照用，整帧都是表达式则
+  丢该帧（沿用绑定姿态），并汇总成一条带来源 id 的 warn。
+- `.geo.json` 的 cube `inflate` / `mirror` 字段未参与烘焙（几何仍按原始尺寸出）。坐标惯例已
+  **用成对导出件实证**：Blockbench 导出 geo 时把工程绕 X 镜像一次（cube 坐标、骨骼 `pivot`、
+  动画旋转分量同步跟着镜像，而 Z 不镜像），本库对几何 / 骨架 / 动画一律**原样取值**，与 GeckoLib
+  读同一份文件等价；代价是同一资产的 `.bbmodel` 版与 `.geo.json` 版会左右相反，属导出器
+  行为而非解析缺陷（详 `docs/接入教程.md` §7.1 与 FAQ Q15）。
 - 开了 `convertToMinecraftSpace()`（Z 轴镜像）时，动画欧拉角走的是与顶点侧同一个共轭
   换算（`C·R·C`，即 `(-x, -y, z)`），所以镜像工程里的旋转与 Blockbench 预览方向一致；
   该换算只覆盖 Z 镜像本身，不改变 Blockbench 的角度正负约定。

@@ -1,17 +1,18 @@
-ObjMeshLib 1.2.0 快速安装
+ObjMeshLib 1.3.0 快速安装
 =========================
 
 运行期（普通玩家）：
-  将 objmeshlib-1.2.0.jar 放入 .minecraft/mods 即可。
+  将 objmeshlib-1.3.0.jar 放入 .minecraft/mods 即可。
   需 Minecraft 1.21.1 + NeoForge 21.1.0+。
 
 开发期（模组作者）：
-  1. 把 objmeshlib-1.2.0.jar 复制到你工程的 libs/ 目录；
+  1. 把 objmeshlib-1.3.0.jar 复制到你工程的 libs/ 目录；
   2. build.gradle 添加 compileOnly + runtimeOnly（flatDir）依赖；
   3. neoforge.mods.toml 声明 objmeshlib 为 required dependency。
   详细步骤见「接入教程.md」§3。
 
 IDE 看源码：
-  将 objmeshlib-1.2.0-sources.jar 挂为库的 source attachment。
+  将 objmeshlib-1.3.0-sources.jar 挂为库的 source attachment。
+  不想跳源码时，解压 objmeshlib-1.3.0-javadoc.jar 直接开 index.html 看离线 API 文档。
 
 GitHub：https://github.com/yueshan-hue/objmeshlib
