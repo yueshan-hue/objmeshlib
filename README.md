@@ -139,6 +139,9 @@ close 的 0.5/1.0s 逐一定格，五个相位的 `lid` 骨骼欧拉角/位移�
   `quaternion_interpolation`、`visibility` 通道）不参与计算，忽略时记 debug 日志。
   GeckoLib 导出件里的 Molang 分量同样**不求值**：能拆出数字的分量照用，整帧都是表达式则
   丢该帧（沿用绑定姿态），并汇总成一条带来源 id 的 warn。
+- `.animation.json` 里的**贝塞尔关键帧**（`"lerp": false` 带 `pre`/`post` 控制点）不烘曲线，
+  本版本按线性近似并汇总告警一条；`lerp_mode` 的 `linear` / `catmullrom` / `step` 逐帧生效。
+  与 `.bbmodel` 通路不同，那边会在装载期把贝塞尔采成 24 步密集点（§6.3）。
 - `.geo.json` 的 cube `inflate` / `mirror` 字段未参与烘焙（几何仍按原始尺寸出）。坐标惯例已
   **用成对导出件实证**：Blockbench 导出 geo 时把工程绕 X 镜像一次（cube 坐标、骨骼 `pivot`、
   动画旋转分量同步跟着镜像，而 Z 不镜像），本库对几何 / 骨架 / 动画一律**原样取值**，与 GeckoLib
