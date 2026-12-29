@@ -32,7 +32,7 @@ public final class ObjTokenizer {
             line = line.substring(0, hash);
         }
         int n = line.length();
-        int i = 0;
+        int i = line.startsWith("\uFEFF") ? 1 : 0;
         while (i < n) {
             while (i < n && isSpace(line.charAt(i))) {
                 i++;
@@ -74,6 +74,17 @@ public final class ObjTokenizer {
 
     public int count() {
         return this.count;
+    }
+
+    String tail(int start) {
+        return join(start, this.count);
+    }
+
+    String join(int start, int end) {
+        if (end == start + 1) return get(start);
+        StringBuilder result = new StringBuilder(get(start));
+        for (int i = start + 1; i < end; i++) result.append(' ').append(get(i));
+        return result.toString();
     }
 
     /** 只读视图，元素数量看 {@link #count()}；数组可能被复用，不要长期持有。 */

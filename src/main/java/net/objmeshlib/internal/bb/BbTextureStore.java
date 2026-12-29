@@ -3,6 +3,9 @@ package net.objmeshlib.internal.bb;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.renderer.texture.SimpleTexture;
+import net.objmeshlib.api.render.ObjTextureFilter;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL30;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -61,6 +64,12 @@ public final class BbTextureStore implements IModelTextures {
     private final Set<ResourceLocation> installed = ConcurrentHashMap.newKeySet();
 
     /**
+     * 是否可能有「已登记字节、但还没注册进 {@code TextureManager}」的内嵌贴图。
+     * 解析线程置位，渲染线程安装后清除；只是快速判断，真正依据仍是 {@link #embedded} 与 {@link #installed}。
+     */
+    private volatile boolean pendingInstall;
+
+    /**
      * 解析期：把一条 {@code textures[]} 记录换算成可用的贴图 id。
      *
      * @param modelSource 模型自身的 id，用来生成互不冲突的合成路径
@@ -84,6 +93,7 @@ public final class BbTextureStore implements IModelTextures {
         }
         ResourceLocation id = syntheticId(modelSource, index, textureJson);
         embedded.put(id, png);
+        this.pendingInstall = true;
         return id;
     }
 
@@ -93,7 +103,12 @@ public final class BbTextureStore implements IModelTextures {
      * @return 本次新注册的数量
      */
     public int install(@Nullable TextureManager manager) {
-        if (manager == null || embedded.isEmpty()) {
+        if (manager == null) {
+            return 0;
+        }
+        // 先清标记再扫描：扫描期间解析线程新登记的贴图会重新置位，不会被漏掉
+        this.pendingInstall = false;
+        if (embedded.isEmpty()) {
             return 0;
         }
         int added = 0;
@@ -108,6 +123,23 @@ public final class BbTextureStore implements IModelTextures {
             ObjLog.debug("bbmodel 内嵌贴图：新注册 {} 个，累计 {} 个", added, embedded.size());
         }
         return added;
+    }
+
+    /**
+     * 是否有尚未注册进纹理管理器的内嵌贴图（任意线程可查，不碰 GL）。
+     * 供懒加载与绘制前的补装判断，避免每帧遍历。
+     */
+    public boolean hasPendingInstall() {
+        if (!this.pendingInstall) {
+            return false;
+        }
+        for (ResourceLocation id : embedded.keySet()) {
+            if (!installed.contains(id)) {
+                return true;
+            }
+        }
+        this.pendingInstall = false;
+        return false;
     }
 
     /** 释放不再被 {@code live} 引用的贴图（渲染线程）；仍在用的条目原样保留。 */
@@ -138,6 +170,16 @@ public final class BbTextureStore implements IModelTextures {
         embedded.clear();
     }
 
+    /**
+     * 查询已登记的内嵌 PNG 字节；没有该 id 时返回 {@code null}。
+     * 供离线校验台判断「合成 id 是否对应有效内嵌贴图」，避免把 bbmodel 内嵌贴图
+     * 误报成 {@code texture_missing}。
+     */
+    @Nullable
+    public byte[] bytesOf(ResourceLocation id) {
+        return id == null ? null : this.embedded.get(id);
+    }
+
     public int embeddedCount() {
         return embedded.size();
     }
@@ -165,7 +207,39 @@ public final class BbTextureStore implements IModelTextures {
                 java.util.Arrays.hashCode(pngBytes) & 0xFFFFFFFFL, 16);
         ResourceLocation id = ObjMeshLib.owned(PREFIX + bucket + "/" + name + "-" + digest);
         embedded.put(id, pngBytes);
+        this.pendingInstall = true;
         return id;
+    }
+
+    /**
+     * 把磁盘上的外置 PNG 登记为合成贴图 id（开发期 {@code /objpreview} 同目录贴图用）。
+     * 像素进内嵌表，渲染线程经 {@link #install} 注册进原版纹理管理器。
+     */
+    @Nullable
+    public ResourceLocation registerExternal(java.nio.file.Path pngFile) {
+        if (pngFile == null || !java.nio.file.Files.isRegularFile(pngFile)) {
+            return null;
+        }
+        try {
+            byte[] png = java.nio.file.Files.readAllBytes(pngFile);
+            if (png.length < 8 || (png[0] & 0xFF) != 0x89 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G') {
+                ObjLog.warn("外置贴图不是 PNG：{}", pngFile);
+                return null;
+            }
+            String bucket = Integer.toString(Math.abs(pngFile.toAbsolutePath().toString().hashCode()), 36);
+            String name = ascii(pngFile.getFileName().toString(), 40);
+            ResourceLocation id = ObjMeshLib.owned(PREFIX + "ext/" + bucket + "/" + name);
+            byte[] previous = embedded.put(id, png);
+            if (!java.util.Arrays.equals(previous, png)) {
+                // 同一路径的新像素必须重新上传；TextureManager.register 会释放旧纹理。
+                installed.remove(id);
+                this.pendingInstall = true;
+            }
+            return id;
+        } catch (IOException e) {
+            ObjLog.warn("读取外置贴图失败 {}：{}", pngFile, e.toString());
+            return null;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -297,12 +371,23 @@ public final class BbTextureStore implements IModelTextures {
         @Override
         protected TextureImage getTextureImage(ResourceManager ignored) {
             try {
-                // metadata 传 null：内嵌贴图没有 .png.mcmeta，按原版默认（NEAREST + REPEAT）处理，
-                // 这正是像素风贴图想要的采样
+                // metadata 传 null：默认仍是 NEAREST + REPEAT（像素风）。
+                // 若 ObjTextureFilter.generateMipmaps() 打开，upload 后由 load 覆写滤波。
                 return new TextureImage(null, NativeImage.read(new ByteArrayInputStream(png)));
             } catch (IOException | RuntimeException e) {
                 return new TextureImage(e instanceof IOException io ? io : new IOException(e));
             }
+        }
+
+        @Override
+        public void load(ResourceManager resourceManager) throws IOException {
+            super.load(resourceManager);
+            if (ObjTextureFilter.generateMipmaps()) {
+                bind();
+                GL30.glGenerateMipmap(GL11.GL_TEXTURE_2D);
+            }
+            // 默认开关关闭时 apply 仍写 NEAREST，与历史行为一致；打开 mipmap/各向异性时才改变观感
+            ObjTextureFilter.apply(this);
         }
     }
 }

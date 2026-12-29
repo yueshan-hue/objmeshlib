@@ -1,18 +1,32 @@
-ObjMeshLib 1.3.0 快速安装
+ObjMeshLib 1.4.0 快速安装
 =========================
 
 运行期（普通玩家）：
-  将 objmeshlib-1.3.0.jar 放入 .minecraft/mods 即可。
+  将 objmeshlib-1.4.0.jar 放入 .minecraft/mods 即可。
   需 Minecraft 1.21.1 + NeoForge 21.1.0+。
 
 开发期（模组作者）：
-  1. 把 objmeshlib-1.3.0.jar 复制到你工程的 libs/ 目录；
+  1. 把 objmeshlib-1.4.0.jar 复制到你工程的 libs/ 目录；
   2. build.gradle 添加 compileOnly + runtimeOnly（flatDir）依赖；
   3. neoforge.mods.toml 声明 objmeshlib 为 required dependency。
   详细步骤见「接入教程.md」§3。
 
 IDE 看源码：
-  将 objmeshlib-1.3.0-sources.jar 挂为库的 source attachment。
-  不想跳源码时，解压 objmeshlib-1.3.0-javadoc.jar 直接开 index.html 看离线 API 文档。
+  将 objmeshlib-1.4.0-sources.jar 挂为库的 source attachment。
+  不想跳源码时，解压 objmeshlib-1.4.0-javadoc.jar 直接开 index.html 看离线 API 文档。
+
+说明：
+  库本身不注册方块/物品/模型，生产包不含玩法界面或聊天命令；
+  开发环境另行挂载 /objpreview 世界内模型预览聊天命令。
+
+  1.4.0 起，普通玩家也能在游戏内按 O 键打开模型预览操控界面
+  （左侧窄栏、不暂停游戏，可在「控制 → ObjMeshLib」改键）。
+  在「模型」页粘贴文件或目录路径，点「打开」。OBJ 可连同相对路径引用的 MTL 和 PNG 直接预览。
+  用滚轮查看更多控件。修改贴图后点「重载」即可。
+  或者用本机浏览器操作模型预览面板：
+  启动客户端后看日志中的「模型预览网页控制面板 http://127.0.0.1:<端口>/?t=<令牌>」，
+  用浏览器打开该完整地址即可（仅绑 127.0.0.1，令牌见客户端日志或
+  config/objmeshlib_preview_web.json）。不想启用可在该配置文件里写
+  "enabled": false 后重启客户端。详见 README.md 与接入教程.md §13.2.1 / §13.2.2。
 
 GitHub：https://github.com/yueshan-hue/objmeshlib

@@ -24,6 +24,8 @@ public final class SkeletonPose {
     private final Vector3f[] scale;
     private final Matrix4f[] global;
     private final Matrix4f[] localMatrix;
+    /** 逐骨骼显隐；{@code false} 时渲染器跳过该骨及其子孙上的网格分组。 */
+    private final boolean[] visible;
     /** 复用暂存：避免每次 modelMatrix 都 new 一个 Matrix4f。 */
     private final Matrix4f inverseBindScratch = new Matrix4f();
     private boolean dirty = true;
@@ -36,12 +38,14 @@ public final class SkeletonPose {
         this.scale = new Vector3f[n];
         this.global = new Matrix4f[n];
         this.localMatrix = new Matrix4f[n];
+        this.visible = new boolean[n];
         for (int i = 0; i < n; i++) {
             this.translation[i] = new Vector3f();
             this.rotation[i] = new Quaternionf();
             this.scale[i] = new Vector3f(1.0F, 1.0F, 1.0F);
             this.global[i] = new Matrix4f();
             this.localMatrix[i] = new Matrix4f();
+            this.visible[i] = true;
         }
         resetToBind();
     }
@@ -50,7 +54,12 @@ public final class SkeletonPose {
         return this.skeleton;
     }
 
-    /** 恢复为绑定姿态（局部 TRS 回到骨架里定义的静止值）。 */
+    /** 直接改写了 translation/rotation/scale 向量后调用，强制下次 {@link #update()} 重建矩阵。 */
+    public void markDirty() {
+        this.dirty = true;
+    }
+
+    /** 恢复为绑定姿态（局部 TRS 回到骨架里定义的静止值；显隐全部重置为可见）。 */
     public void resetToBind() {
         for (int i = 0; i < this.skeleton.boneCount(); i++) {
             Vector3f bt = this.skeleton.bindTranslation(i);
@@ -59,8 +68,43 @@ public final class SkeletonPose {
             this.translation[i].set(bt);
             this.rotation[i].set(br);
             this.scale[i].set(bs);
+            this.visible[i] = true;
         }
         this.dirty = true;
+    }
+
+    /** 设置该骨骼本帧是否可见（不影响子骨自己的标志；渲染时看层级）。 */
+    public void setVisible(int bone, boolean visible) {
+        if (bone >= 0 && bone < this.visible.length) {
+            this.visible[bone] = visible;
+        }
+    }
+
+    /** 该骨骼自身的显隐标志（不含父链）。 */
+    public boolean isVisible(int bone) {
+        return bone < 0 || bone >= this.visible.length || this.visible[bone];
+    }
+
+    /**
+     * 该骨骼及其祖先是否都可见。分组绑到某骨时应用这个判定，
+     * 这样隐藏父骨会一并藏掉子骨上的网格。
+     */
+    public boolean isHierarchyVisible(int bone) {
+        int i = bone;
+        int guard = 0;
+        while (i >= 0 && guard++ < 256) {
+            if (i >= this.visible.length || !this.visible[i]) {
+                return false;
+            }
+            i = this.skeleton.parent(i);
+        }
+        return true;
+    }
+
+    /** 名称版；骨骼不存在时视为可见。 */
+    public boolean isHierarchyVisible(String boneName) {
+        int i = this.skeleton.boneIndex(boneName);
+        return i < 0 || isHierarchyVisible(i);
     }
 
     public void setTranslation(int bone, Vector3f v) {

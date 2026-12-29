@@ -48,10 +48,16 @@ public final class AaaClient {
     }
 
     static void init(IEventBus modBus) {
-        modBus.addListener((EntityRenderersEvent.RegisterRenderers event) ->
-                event.registerBlockEntityRenderer(AaaMod.FOO_BE.get(), AaaBlockRenderer::new));
+        modBus.addListener((EntityRenderersEvent.RegisterRenderers event) -> {
+            event.registerBlockEntityRenderer(AaaMod.FOO_BE.get(), AaaBlockRenderer::new);
+            // 实体桥 A/B：GeckoLib 一只、本桥 geo 一只、本桥 bbmodel 一只
+            AaaAbTestRender.register(event);
+        });
         if (Boolean.getBoolean("aaa.dev.shot")) {
             AaaDevProbe.register();
+        }
+        if (Boolean.getBoolean("aaa.dev.ab")) {
+            AbTestProbe.register();
         }
     }
 

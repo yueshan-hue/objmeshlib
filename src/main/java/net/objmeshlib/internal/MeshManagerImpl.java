@@ -1,5 +1,6 @@
 package net.objmeshlib.internal;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.resources.ResourceLocation;
@@ -20,6 +21,7 @@ import net.objmeshlib.api.render.ObjMeshRenderer;
 import net.objmeshlib.api.render.ObjRenderTypes;
 import net.objmeshlib.internal.anim.AnimationFormat;
 import net.objmeshlib.internal.bb.BbTextureStore;
+import net.objmeshlib.internal.block.BlockMeshDeclarationLoader;
 import net.objmeshlib.internal.gpu.CachedMeshBuffers;
 import net.objmeshlib.internal.gpu.MeshBufferManager;
 import net.objmeshlib.internal.load.BuiltinModelParsers;
@@ -98,7 +100,15 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
     /** 运行期可见的当前一代数据（apply 时整体替换）。 */
     private final Map<ResourceLocation, ObjGeometry> meshes = new ConcurrentHashMap<>();
     private final Map<ResourceLocation, AnimationResource> animations = new ConcurrentHashMap<>();
+    /** 代码 {@link #putAnimation} 登记的动画；资源重载后写回 {@link #animations}。 */
+    private final Map<ResourceLocation, AnimationResource> runtimeAnimations = new ConcurrentHashMap<>();
     private final Set<ResourceLocation> failed = ConcurrentHashMap.newKeySet();
+
+    /**
+     * 外部注入的网格（见 {@link #putLoose(ObjGeometry)}），跨重载保留。
+     * 供开发期 {@code /objpreview} 把磁盘直读的 .bbmodel 等塞进同一套装箱 / VBO 链路。
+     */
+    private final Map<ResourceLocation, ObjGeometry> loose = new ConcurrentHashMap<>();
 
     /** 快照代数；每次换代 / 全量失效 +1，供实例侧丢弃派生引用。 */
     private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong();
@@ -117,6 +127,8 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
         }
         // 本类是客户端唯一实现，构造即把显存句柄交给渲染 API
         ObjMeshRenderer.installGpuBuffers(this);
+        // 绘制前补装懒加载出来的内嵌贴图（见 installPendingEmbeddedTexturesBeforeDraw）
+        ObjMeshRenderer.installBeforeDraw(this::installPendingEmbeddedTexturesBeforeDraw);
     }
 
     // ------------------------------------------------------------------
@@ -155,6 +167,68 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
         // 配对的几何没注册的话动画永远拿不到骨架，这里代登；putIfAbsent 以免覆盖
         // 使用方已经显式指定的解析选项（register(id, options) 仍然以它为准）
         this.registered.putIfAbsent(modelId, null);
+    }
+
+    @Override
+    public void putAnimation(ResourceLocation id, @Nullable AnimationResource resource) {
+        if (id == null) {
+            return;
+        }
+        if (resource == null) {
+            this.runtimeAnimations.remove(id);
+            this.animations.remove(id);
+            synchronized (this) {
+                this.registeredAnimations.remove(id);
+            }
+            return;
+        }
+        this.runtimeAnimations.put(id, resource);
+        this.animations.put(id, resource);
+        this.failed.remove(id);
+        synchronized (this) {
+            this.registeredAnimations.add(id);
+        }
+    }
+
+    /**
+     * 把「不在资源包里的网格」（例如 {@code /objpreview} 从磁盘直读的 .bbmodel）
+     * 塞进当前一代缓存，复用装箱 / VBO / RenderType 链路。
+     * 它们不参与注册表，因此不会被下一次重载覆盖掉（apply 末尾会重放）。
+     */
+    public void putLoose(ObjGeometry geometry) {
+        if (geometry == null) {
+            return;
+        }
+        ResourceLocation key = geometry.source();
+        ObjGeometry old = this.loose.put(key, geometry);
+        if (old != null && old != geometry) {
+            this.buffers.discard(key);
+        }
+        this.meshes.put(key, geometry);
+        this.failed.remove(key);
+        if (this.buffers.isEnabled()) {
+            this.buffers.stage(geometry);
+        }
+    }
+
+    /** 移除外注网格并释放它的显存。 */
+    public void removeLoose(ResourceLocation key) {
+        if (key == null) {
+            return;
+        }
+        this.loose.remove(key);
+        this.meshes.remove(key);
+        this.buffers.discard(key);
+    }
+
+    /** 当前外注的网格 key（只读快照）。 */
+    public Collection<ResourceLocation> looseKeys() {
+        return List.copyOf(this.loose.keySet());
+    }
+
+    /** 内嵌贴图登记表（供 dev 预览在注入外注网格后补装贴图）。 */
+    public BbTextureStore bbTextures() {
+        return this.bbTextures;
     }
 
     @Override
@@ -285,7 +359,69 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
         if (this.buffers.isEnabled()) {
             this.buffers.stage(parsed);
         }
+        // 重载之后才注册 / 首次懒加载的 bbmodel：解析时已经把内嵌 PNG 字节登记进 bbTextures，
+        // 但注册进 TextureManager 原本只发生在 apply。这里补一次安装，否则绘制时按合成 id
+        // 去资源包找文件，得到紫黑缺图。
+        requestEmbeddedTextureInstall();
         return parsed;
+    }
+
+    private final java.util.concurrent.atomic.AtomicBoolean embeddedInstallScheduled =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * 懒加载后请求安装待装的内嵌贴图。渲染线程上直接装；其他线程只排队到渲染线程，
+     * 若排队来不及，绘制前的 {@link #installPendingEmbeddedTexturesBeforeDraw} 兜底。
+     * 只安装、不回收，回收仍只在重载的 {@link #refreshEmbeddedTextures} 里做。
+     */
+    private void requestEmbeddedTextureInstall() {
+        if (!this.bbTextures.hasPendingInstall()) {
+            return;
+        }
+        if (RenderSystem.isOnRenderThread()) {
+            installPendingEmbeddedTextures();
+            return;
+        }
+        if (this.embeddedInstallScheduled.compareAndSet(false, true)) {
+            try {
+                RenderSystem.recordRenderCall(() -> {
+                    this.embeddedInstallScheduled.set(false);
+                    if (RenderSystem.isOnRenderThread()) {
+                        installPendingEmbeddedTextures();
+                    }
+                });
+            } catch (RuntimeException e) {
+                // 渲染系统尚未就绪：留给绘制前补装
+                this.embeddedInstallScheduled.set(false);
+            }
+        }
+    }
+
+    /** 渲染线程：把已登记但未注册的内嵌贴图装进纹理管理器；不触碰回收。 */
+    private void installPendingEmbeddedTextures() {
+        if (!this.bbTextures.hasPendingInstall()) {
+            return;
+        }
+        TextureManager textures;
+        try {
+            textures = this.textureSupplier.get();
+        } catch (IllegalStateException | NullPointerException e) {
+            return;
+        }
+        if (textures == null) {
+            return;
+        }
+        int added = this.bbTextures.install(textures);
+        if (added > 0) {
+            ObjLog.debug("懒加载的 bbmodel 内嵌贴图：补装 {} 个", added);
+        }
+    }
+
+    /** {@link ObjMeshRenderer} 每次绘制前调用（渲染线程）；没有待装贴图时只读一个标记。 */
+    private void installPendingEmbeddedTexturesBeforeDraw() {
+        if (this.bbTextures.hasPendingInstall() && RenderSystem.isOnRenderThread()) {
+            installPendingEmbeddedTextures();
+        }
     }
 
     @Override
@@ -371,6 +507,7 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
         this.buffers.clear();
         this.meshes.clear();
         this.animations.clear();
+        this.animations.putAll(this.runtimeAnimations);
         this.failed.clear();
         this.generation.incrementAndGet();
     }
@@ -594,6 +731,8 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
         this.meshes.putAll(prepared.meshes);
         this.animations.clear();
         this.animations.putAll(prepared.animations);
+        // 代码登记的动画没有资源文件，重载后写回，避免被清空
+        this.animations.putAll(this.runtimeAnimations);
         this.failed.clear();
         this.failed.addAll(prepared.failed);
         if (this.buffers.isEnabled()) {
@@ -604,6 +743,14 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
         }
         ObjRenderTypes.clearCache();
         refreshEmbeddedTextures();
+        // 外注网格不在注册表里，整代替换后重新重放，否则重载一次就看不到了
+        for (ObjGeometry geometry : this.loose.values()) {
+            this.meshes.put(geometry.source(), geometry);
+            if (this.buffers.isEnabled()) {
+                this.buffers.stage(geometry);
+            }
+        }
+        BlockMeshDeclarationLoader.reload(manager);
         profiler.pop();
         if (!prepared.meshes.isEmpty() || !prepared.failed.isEmpty()) {
             ObjLog.debug("重载完成：网格 {} 个，动画 {} 个，失败 {} 个，VBO {} 个",
@@ -614,9 +761,10 @@ public final class MeshManagerImpl extends SimplePreparableReloadListener<MeshMa
     /**
      * 把当前代用到的内嵌贴图装进原版纹理管理器，并释放没人用的上一代残留。
      *
-     * <p>必须在渲染线程调用（会创建 / 删除 GL 对象）。
+     * <p>必须在渲染线程调用（会创建 / 删除 GL 对象）。重载的 {@link #apply} 与 dev 预览
+     * 注入外注网格后都走这里，保证「几何先进缓存、贴图同步跟上」。
      */
-    private void refreshEmbeddedTextures() {
+    public void refreshEmbeddedTextures() {
         TextureManager textures = textureSupplier.get();
         this.bbTextures.install(textures);
         this.bbTextures.prune(textures, liveTextures());

@@ -38,13 +38,17 @@ public final class ObjGeometry {
     /** 源文件自带的动画（bbmodel 的 {@code animations[]}）；{@code null} 表示无。 */
     @Nullable
     private final net.objmeshlib.api.anim.AnimationResource embeddedAnimation;
+    /** 可选平滑蒙皮权重；{@code null} 表示沿用材质分组单骨刚性。 */
+    @Nullable
+    private final SkinWeights skinWeights;
 
     public ObjGeometry(ResourceLocation source, float[] vertices, List<ObjMaterialGroup> groups, ObjBounds bounds, Stats stats) {
-        this(source, vertices, groups, bounds, stats, null);
+        this(source, vertices, groups, bounds, stats, null, false, null);
     }
 
     private ObjGeometry(ResourceLocation source, float[] vertices, List<ObjMaterialGroup> groups, ObjBounds bounds, Stats stats,
-            @Nullable net.objmeshlib.api.anim.AnimationResource embeddedAnimation, boolean missing) {
+            @Nullable net.objmeshlib.api.anim.AnimationResource embeddedAnimation, boolean missing,
+            @Nullable SkinWeights skinWeights) {
         if (vertices.length % STRIDE_FLOATS != 0) {
             throw new IllegalArgumentException("顶点数组长度必须是 " + STRIDE_FLOATS + " 的倍数");
         }
@@ -55,11 +59,38 @@ public final class ObjGeometry {
         this.stats = stats;
         this.embeddedAnimation = embeddedAnimation;
         this.missing = missing;
+        if (skinWeights != null && skinWeights.vertexCount() != vertices.length / STRIDE_FLOATS) {
+            throw new IllegalArgumentException("SkinWeights.vertexCount=" + skinWeights.vertexCount()
+                    + " != geometry=" + (vertices.length / STRIDE_FLOATS));
+        }
+        this.skinWeights = skinWeights;
     }
 
     public ObjGeometry(ResourceLocation source, float[] vertices, List<ObjMaterialGroup> groups, ObjBounds bounds, Stats stats,
             @Nullable net.objmeshlib.api.anim.AnimationResource embeddedAnimation) {
-        this(source, vertices, groups, bounds, stats, embeddedAnimation, false);
+        this(source, vertices, groups, bounds, stats, embeddedAnimation, false, null);
+    }
+
+    /**
+     * 挂上平滑蒙皮权重的副本（不加权重时行为与旧版完全一致）。
+     * 权重顶点数量必须等于 {@link #vertexCount()}。
+     */
+    public ObjGeometry withSkinWeights(@Nullable SkinWeights weights) {
+        if (weights == this.skinWeights) {
+            return this;
+        }
+        return new ObjGeometry(this.source, this.vertices, this.groups, this.bounds, this.stats,
+                this.embeddedAnimation, this.missing, weights);
+    }
+
+    @Nullable
+    public SkinWeights skinWeights() {
+        return this.skinWeights;
+    }
+
+    /** 是否带有与顶点数量对齐的平滑蒙皮权重。 */
+    public boolean hasSkinWeights() {
+        return this.skinWeights != null;
     }
 
     /**
@@ -108,8 +139,7 @@ public final class ObjGeometry {
      * 渲染器遇到它会安静地什么都不画。
      */
     public static ObjGeometry empty(ResourceLocation source) {
-        return new ObjGeometry(source, new float[0], List.of(), ObjBounds.EMPTY,
-                new Stats(0, 0, 0, 0, 0, 0));
+        return new ObjGeometry(source, new float[0], List.of(), ObjBounds.EMPTY, new Stats(0, 0, 0, 0, 0, 0), null, false, null);
     }
 
     /**
@@ -117,8 +147,7 @@ public final class ObjGeometry {
      * 但 {@link #isMissing()} 为 true，供使用方区分「模型真的是空的」和「加载失败」）。
      */
     public static ObjGeometry missing(ResourceLocation source) {
-        return new ObjGeometry(source, new float[0], List.of(), ObjBounds.EMPTY,
-                new Stats(0, 0, 0, 0, 0, 0), null, true);
+        return new ObjGeometry(source, new float[0], List.of(), ObjBounds.EMPTY, new Stats(0, 0, 0, 0, 0, 0), null, true, null);
     }
 
     /** 是否为本库生成的 missing model 占位。 */

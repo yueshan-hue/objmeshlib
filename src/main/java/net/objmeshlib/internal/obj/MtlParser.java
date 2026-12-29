@@ -14,6 +14,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiFunction;
 import org.jetbrains.annotations.ApiStatus;
 
 /**
@@ -30,11 +31,15 @@ import org.jetbrains.annotations.ApiStatus;
  */
 @ApiStatus.Internal
 public final class MtlParser {
-    private final ResourceManager resources;
+    private final BiFunction<ResourceLocation, String, ResourceLocation> textureLookup;
     private final Map<String, ObjMaterial> out = new HashMap<>();
 
     public MtlParser(ResourceManager resources) {
-        this.resources = resources;
+        this((obj, path) -> findTexture(resources, obj, path));
+    }
+
+    MtlParser(BiFunction<ResourceLocation, String, ResourceLocation> textureLookup) {
+        this.textureLookup = textureLookup;
     }
 
     /** 已解析出的材质表（键为 MTL 中的材质名，原样保留大小写）。 */
@@ -73,7 +78,7 @@ public final class MtlParser {
                     if (currentName != null) {
                         close(currentName, objLocation, diffuse, specular, shininess, alpha, colorTexture, bumpTexture, doubleSided);
                     }
-                    currentName = n > 1 ? tokenizer.get(1) : "unnamed";
+                    currentName = n > 1 ? tokenizer.tail(1) : "unnamed";
                     diffuse = new Vector4f(1.0F, 1.0F, 1.0F, 1.0F);
                     specular = new Vector4f(0.0F, 0.0F, 0.0F, 1.0F);
                     shininess = 0.0F;
@@ -93,8 +98,8 @@ public final class MtlParser {
                 case "ns" -> shininess = n > 1 ? ObjTokenizer.parseFloat(tokenizer.get(1), line) : 0.0F;
                 case "d" -> alpha = n > 1 ? ObjTokenizer.parseFloat(tokenizer.get(1), line) : 1.0F;
                 case "tr" -> alpha = 1.0F - (n > 1 ? ObjTokenizer.parseFloat(tokenizer.get(1), line) : 0.0F);
-                case "map_kd" -> colorTexture = lastToken(tokenizer, n);
-                case "map_bump", "bump" -> bumpTexture = lastToken(tokenizer, n);
+                case "map_kd" -> colorTexture = texturePath(tokenizer, n);
+                case "map_bump", "bump" -> bumpTexture = texturePath(tokenizer, n);
                 // 少数导出器写 dbl_Side / double_sided；其余未知键静默忽略
                 case "double_sided", "dbl_side", "nb_side" -> doubleSided = truthy(lastToken(tokenizer, n));
                 default -> {
@@ -155,7 +160,32 @@ public final class MtlParser {
         return out;
     }
 
-    /** 带选项的键（{@code map_Kd -s 1 1 1 name.png}）一律取最后一个 token 当文件名。 */
+    /** 跳过贴图选项，剩余部分是可含空格的文件名。 */
+    @Nullable
+    private static String texturePath(ObjTokenizer tokens, int n) {
+        int i = 1;
+        while (i < n && tokens.get(i).startsWith("-")) {
+            String option = tokens.get(i++).toLowerCase(Locale.ROOT);
+            switch (option) {
+                case "-s", "-o", "-t" -> {
+                    for (int k = 0; k < 3 && i < n - 1; k++) {
+                        try {
+                            Float.parseFloat(tokens.get(i));
+                            i++;
+                        } catch (NumberFormatException e) {
+                            break;
+                        }
+                    }
+                }
+                case "-mm" -> i += 2;
+                case "-blendu", "-blendv", "-boost", "-texres", "-clamp", "-bm",
+                        "-imfchan", "-type", "-cc", "-colorspace" -> i++;
+                default -> { return lastToken(tokens, n); }
+            }
+        }
+        return i < n ? tokens.tail(i) : null;
+    }
+
     @Nullable
     private static String lastToken(ObjTokenizer tokenizer, int n) {
         if (n < 2) {
@@ -195,9 +225,14 @@ public final class MtlParser {
         if (rawPath == null || rawPath.isBlank()) {
             return null;
         }
+        return this.textureLookup.apply(obj, rawPath);
+    }
+
+    @Nullable
+    private static ResourceLocation findTexture(ResourceManager resources, ResourceLocation obj, String rawPath) {
         for (String candidate : textureCandidates(obj.getPath(), normalize(rawPath))) {
             ResourceLocation rl = ResourceLocation.tryBuild(obj.getNamespace(), candidate);
-            if (rl != null && this.resources.getResource(rl).isPresent()) {
+            if (rl != null && resources.getResource(rl).isPresent()) {
                 return rl;
             }
         }

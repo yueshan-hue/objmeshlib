@@ -3,7 +3,7 @@ package net.objmeshlib.api.anim;
 import java.util.List;
 
 /**
- * 一段命名动画：时长 + 循环标记 + 若干骨骼轨道。
+ * 一段命名动画：时长 + 循环标记 + 若干骨骼轨道 + 可选时间轴事件。
  *
  * <p>时间单位统一为「秒」，与帧率解耦；JSON 里写 {@code frame} 的话由加载器按 {@code fps} 折算。
  */
@@ -13,14 +13,27 @@ public final class AnimationClip {
     private final boolean loop;
     private final float speed;
     private final List<BoneTrack> tracks;
+    private final List<AnimationEvent> events;
 
     public AnimationClip(String name, float durationSeconds, boolean loop, float speed, List<BoneTrack> tracks) {
+        this(name, durationSeconds, loop, speed, tracks, List.of());
+    }
+
+    public AnimationClip(
+            String name,
+            float durationSeconds,
+            boolean loop,
+            float speed,
+            List<BoneTrack> tracks,
+            List<AnimationEvent> events
+    ) {
         this.name = name;
         // 0 长度会让插值除零，钳到 1 tick 量级
         this.durationSeconds = Math.max(1.0E-4F, durationSeconds);
         this.loop = loop;
         this.speed = speed <= 0.0F ? 1.0F : speed;
         this.tracks = List.copyOf(tracks);
+        this.events = events == null || events.isEmpty() ? List.of() : List.copyOf(events);
     }
 
     public String name() {
@@ -43,6 +56,22 @@ public final class AnimationClip {
 
     public List<BoneTrack> tracks() {
         return this.tracks;
+    }
+
+    /**
+     * 时间轴事件（特效 / 粒子 / 音效 / 指令），按声明顺序；可能为空。
+     * 播放时由 {@link AnimationPlayer} 在越过关键帧时刻各触发一次。
+     */
+    public List<AnimationEvent> events() {
+        return this.events;
+    }
+
+    /** 复制并改名（登记别名 / 重名消解时保留轨道与事件）。 */
+    public AnimationClip withName(String newName) {
+        if (newName.equals(this.name)) {
+            return this;
+        }
+        return new AnimationClip(newName, this.durationSeconds, this.loop, this.speed, this.tracks, this.events);
     }
 
     /**
@@ -74,6 +103,7 @@ public final class AnimationClip {
 
     @Override
     public String toString() {
-        return "Clip{" + this.name + ", " + this.durationSeconds + "s, loop=" + this.loop + ", tracks=" + this.tracks.size() + '}';
+        return "Clip{" + this.name + ", " + this.durationSeconds + "s, loop=" + this.loop
+                + ", tracks=" + this.tracks.size() + ", events=" + this.events.size() + '}';
     }
 }

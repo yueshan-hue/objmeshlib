@@ -61,6 +61,11 @@ public final class ServerNoopMeshManager implements ObjMeshManager {
     }
 
     @Override
+    public void putAnimation(ResourceLocation id, @Nullable AnimationResource resource) {
+        warnOnce();
+    }
+
+    @Override
     public void registerParser(IModelParser parser) {
         warnOnce();
     }

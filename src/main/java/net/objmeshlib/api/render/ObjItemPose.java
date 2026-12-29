@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
+import net.minecraft.world.item.ItemDisplayContext;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.api.distmarker.OnlyIn;
 import net.objmeshlib.api.mesh.ObjBounds;
@@ -72,6 +73,144 @@ public final class ObjItemPose {
         this.anchorY = b.anchorY;
         this.anchorZ = b.anchorZ;
         this.neutralizeOffset = b.neutralizeOffset;
+    }
+
+
+    /**
+     * 握柄落在包围盒的哪一端。自动朝向会把「握柄」当作枢轴，并让刃/长边指向另一端。
+     * {@link #AUTO}：取最长轴的高值端（本库示例剑：柄在 +Y、刃朝 -Y）。
+     */
+    public enum GripEnd {
+        AUTO,
+        CENTER,
+        MIN_X, MAX_X,
+        MIN_Y, MAX_Y,
+        MIN_Z, MAX_Z
+    }
+
+    /**
+     * 按显示场景与包围盒自动生成合适的缩放 / 朝向 / 锚点 / 偏移。
+     * 不改模型文件，只在渲染时生效；调用方仍可用 {@link #builder()} 手调覆盖。
+     *
+     * <p>握柄端默认 {@link GripEnd#AUTO}（最长轴的高值端）。
+     */
+    public static ObjItemPose forDisplay(ItemDisplayContext context, ObjBounds bounds) {
+        return forDisplay(context, bounds, GripEnd.AUTO);
+    }
+
+    /**
+     * 同 {@link #forDisplay(ItemDisplayContext, ObjBounds)}，可显式指定握柄端。
+     * 细长武器（剑、斧）若柄不在最长轴高值端，请传 {@link GripEnd#MIN_Y} 等。
+     */
+    public static ObjItemPose forDisplay(ItemDisplayContext context, ObjBounds bounds, GripEnd grip) {
+        if (context == null || context == ItemDisplayContext.NONE) {
+            return IDENTITY;
+        }
+        if (bounds == null) {
+            return IDENTITY;
+        }
+        Vector3f size = bounds.size();
+        GripEnd resolved = resolveGrip(grip, size);
+        float[] anchor = anchorForGrip(resolved);
+        float[] tipUp = tipUpRotation(resolved);
+        boolean left = isLeftHand(context);
+
+        return switch (context) {
+            case FIRST_PERSON_RIGHT_HAND, FIRST_PERSON_LEFT_HAND -> builder()
+                    // 右手：刃朝屏幕左上、柄在右下，对齐原版第一人称钻石剑的斜握方向。
+                    // 物品栏图标是另一套朝向（刃朝右上），不要把第一人称改成和图标一样。
+                    .fitSize(1.22F, FitAxis.HEIGHT)
+                    .anchor(anchor[0], anchor[1], anchor[2])
+                    .rotation(
+                            tipUp[0] - 28.0F,
+                            tipUp[1] + (left ? -76.0F : 76.0F),
+                            tipUp[2] + (left ? -10.0F : 10.0F))
+                    .offset(left ? -0.18F : 0.18F, 0.22F, 0.03F)
+                    .build();
+            case THIRD_PERSON_RIGHT_HAND, THIRD_PERSON_LEFT_HAND -> builder()
+                    // 第三人称：剑身立面朝向镜头，刃朝下垂在手臂旁，对齐原版钻石剑。
+                    // 旧的 Y=-90 会把剑转到沿视线方向，正面只剩一小截。
+                    .fitSize(0.58F, FitAxis.HEIGHT)
+                    .anchor(anchor[0], anchor[1], anchor[2])
+                    .rotation(90.0F, left ? 180.0F : 0.0F, 180.0F)
+                    .offset(0.0F, 0.0F, 0.32F)
+                    .build();
+            case GUI -> builder()
+                    // Y=135：刃朝屏幕右上、柄在左下，对齐原版剑的物品栏图标。225 会得到相反的斜向。
+                    .fitSize(1.35F, FitAxis.LONGEST)
+                    .anchorCenter()
+                    .rotation(tipUp[0] + 30.0F, tipUp[1] + 135.0F, tipUp[2])
+                    .build();
+            case GROUND -> builder()
+                    // 掉落物：斜放，刃朝右上，尺寸接近原版钻石剑掉落。
+                    .fitSize(0.66F, FitAxis.LONGEST)
+                    .anchorCenter()
+                    .rotation(tipUp[0], tipUp[1] + 180.0F, tipUp[2] - 45.0F)
+                    .offset(0.0F, 0.08F, 0.0F)
+                    .build();
+            case FIXED -> builder()
+                    // 展示框会再乘 0.5，且原版 generated 的 fixed 带 Y=180，画面左右与 GUI 相反。
+                    // Y=225：框内刃朝右上、柄在左下，对齐原版剑在展示框里的斜放。
+                    .fitSize(2.10F, FitAxis.LONGEST)
+                    .anchorCenter()
+                    .rotation(tipUp[0] + 30.0F, tipUp[1] + 225.0F, tipUp[2] + 22.0F)
+                    .build();
+            case HEAD -> builder()
+                    .fitSize(0.55F, FitAxis.LONGEST)
+                    .anchorCenter()
+                    .rotation(tipUp[0], tipUp[1], tipUp[2])
+                    .build();
+            default -> IDENTITY;
+        };
+    }
+
+    private static boolean isLeftHand(ItemDisplayContext context) {
+        return context == ItemDisplayContext.FIRST_PERSON_LEFT_HAND
+                || context == ItemDisplayContext.THIRD_PERSON_LEFT_HAND;
+    }
+
+    private static GripEnd resolveGrip(GripEnd grip, Vector3f size) {
+        if (grip != null && grip != GripEnd.AUTO) {
+            return grip;
+        }
+        float ax = Math.abs(size.x);
+        float ay = Math.abs(size.y);
+        float az = Math.abs(size.z);
+        if (ay >= ax && ay >= az) {
+            return GripEnd.MAX_Y;
+        }
+        if (ax >= az) {
+            return GripEnd.MAX_X;
+        }
+        return GripEnd.MAX_Z;
+    }
+
+    private static float[] anchorForGrip(GripEnd grip) {
+        return switch (grip) {
+            case CENTER, AUTO -> new float[]{0.5F, 0.5F, 0.5F};
+            case MIN_X -> new float[]{0.0F, 0.5F, 0.5F};
+            case MAX_X -> new float[]{1.0F, 0.5F, 0.5F};
+            case MIN_Y -> new float[]{0.5F, 0.0F, 0.5F};
+            case MAX_Y -> new float[]{0.5F, 1.0F, 0.5F};
+            case MIN_Z -> new float[]{0.5F, 0.5F, 0.0F};
+            case MAX_Z -> new float[]{0.5F, 0.5F, 1.0F};
+        };
+    }
+
+    /**
+     * 把「从握柄指向刃」的方向转到 +Y（尖朝上）所需的欧拉角（度）。
+     * 握柄在 {@link GripEnd#MAX_Y} 时刃在 -Y，绕 X 转 180°。
+     */
+    private static float[] tipUpRotation(GripEnd grip) {
+        return switch (grip) {
+            case MAX_Y -> new float[]{180.0F, 0.0F, 0.0F};
+            case MIN_Y -> new float[]{0.0F, 0.0F, 0.0F};
+            case MAX_X -> new float[]{0.0F, 0.0F, -90.0F};
+            case MIN_X -> new float[]{0.0F, 0.0F, 90.0F};
+            case MAX_Z -> new float[]{90.0F, 0.0F, 0.0F};
+            case MIN_Z -> new float[]{-90.0F, 0.0F, 0.0F};
+            case CENTER, AUTO -> new float[]{180.0F, 0.0F, 0.0F};
+        };
     }
 
     /**

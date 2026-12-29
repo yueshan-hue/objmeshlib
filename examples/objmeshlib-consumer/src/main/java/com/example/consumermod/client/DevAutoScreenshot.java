@@ -9,6 +9,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.math.Axis;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -97,7 +98,10 @@ public final class DevAutoScreenshot {
             queueOffscreen("pose_hand");
         } else if (tick == 210) {
             queueOffscreen("pose_gui");
-        } else if (tick >= 250 && offPending < 0 && winPending < 0) {
+        } else if (tick == 230) {
+            // 代码动画：大幅旋转后离屏取证，证明 setAnimation 改变了姿态
+            queueOffscreen("code_anim");
+        } else if (tick >= 270 && offPending < 0 && winPending < 0) {
             done = true;
             System.out.println("[consumermod-dev] 自动取证完成，可关闭客户端");
         }
@@ -168,11 +172,16 @@ public final class DevAutoScreenshot {
             System.out.println("[consumermod-dev] 离屏跳过：实例无网格");
             return;
         }
-        // 与 SwordItemRenderer 用同一套姿态（这里直接复刻，确保验证的就是那两份声明的效果）
+        boolean codeAnim = "code_anim".equals(name);
+        if (codeAnim) {
+            applyCodeAnimProbe(inst);
+        }
+        // 与 SwordItemRenderer 同一套自动姿态，便于离屏核对 forDisplay 数学
         boolean gui = name.endsWith("gui");
-        ObjItemPose pose = gui
-                ? ObjItemPose.builder().fitSize(0.86F).rotation(0.0F, 0.0F, 180.0F).build()
-                : ObjItemPose.builder().fitSize(0.62F).anchorTop().rotation(-18.0F, 0.0F, 180.0F).build();
+        ItemDisplayContext ctx = gui
+                ? ItemDisplayContext.GUI
+                : ItemDisplayContext.FIRST_PERSON_RIGHT_HAND;
+        ObjItemPose pose = ObjItemPose.forDisplay(ctx, inst.bounds(), ObjItemPose.GripEnd.MAX_Y);
         // 离屏不在 renderByItem 语境里，没有原版 -0.5 需要抵消，关掉它以免整体偏移半格
         pose = pose.toBuilder().neutralizeVanillaOffset(false).build();
 
@@ -226,6 +235,30 @@ public final class DevAutoScreenshot {
             write(img, name, "窗口");
         } catch (Throwable t) {
             System.out.println("[consumermod-dev] 窗口截图失败：" + t);
+        }
+    }
+
+    /** 绑定一段代码构建的动画并采样到中间帧，供离屏对比。 */
+    private static void applyCodeAnimProbe(ObjInstance inst) {
+        try {
+            var geom = inst.geometry();
+            var embedded = geom == null ? null : geom.embeddedAnimation();
+            var skeleton = embedded != null ? embedded.skeleton() : net.objmeshlib.api.anim.Skeleton.SINGLE_ROOT;
+            String bone = skeleton.boneCount() > 1 ? skeleton.boneName(1) : "root";
+            var anim = net.objmeshlib.api.anim.AnimationBuilder
+                    .of(net.objmeshlib.api.ObjMeshLib.id("consumermod:anims/code_probe"), skeleton)
+                    .clip("tilt", 1.0F, true, clipCfg -> clipCfg.bone(bone, trackCfg -> trackCfg
+                            .rotationEuler(0.0F, 0, 0, 0)
+                            .rotationEuler(0.5F, 0, 0, 70)
+                            .rotationEuler(1.0F, 0, 0, 0)))
+                    .build();
+            inst.setAnimation(anim).play("tilt").setTime(0.5F);
+            inst.update(0.0F);
+            System.out.println("[consumermod-dev] code_anim bound bone=" + bone
+                    + " clip=" + inst.currentClip()
+                    + " time=" + inst.animationTime());
+        } catch (Throwable t) {
+            System.out.println("[consumermod-dev] code_anim 绑定失败：" + t);
         }
     }
 

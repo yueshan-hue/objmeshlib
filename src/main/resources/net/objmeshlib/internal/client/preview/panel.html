@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ObjMeshLib · 模型预览控制面板</title>
+<style>
+:root{
+  --bg:#11151b; --panel:#191f28; --panel2:#1f2733; --edge:#2d3746;
+  --fg:#e6edf6; --dim:#8b9bb0; --accent:#5aa9ff; --ok:#4bd08a; --warn:#f5b759; --err:#f27172;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 "Microsoft YaHei",system-ui,sans-serif}
+header{display:flex;align-items:center;gap:14px;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--edge);position:sticky;top:0;z-index:5}
+h1{margin:0;font-size:15px;font-weight:600;letter-spacing:.2px}
+.tag{font-size:11px;padding:2px 7px;border:1px solid var(--accent);color:var(--accent);border-radius:4px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--warn);display:inline-block;margin-right:5px}
+.dot.on{background:var(--ok)}
+.dot.off{background:var(--err)}
+.spacer{flex:1}
+.mono,pre,input,code{font-family:Consolas,"Cascadia Mono",monospace}
+.muted{color:var(--dim)}
+.grid{display:grid;grid-template-columns:minmax(250px,1fr) minmax(290px,1.15fr) minmax(290px,1.15fr);gap:12px;padding:12px;align-items:start}
+@media(max-width:1100px){.grid{grid-template-columns:1fr 1fr}}
+@media(max-width:760px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--edge);border-radius:8px;overflow:hidden}
+.card h2{margin:0;padding:8px 12px;font-size:12px;font-weight:600;color:var(--dim);background:var(--panel2);border-bottom:1px solid var(--edge);letter-spacing:.5px}
+.body{padding:10px 12px;display:flex;flex-direction:column;gap:9px}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+input,select{background:var(--bg);color:var(--fg);border:1px solid var(--edge);border-radius:5px;padding:5px 8px;font-size:12px;outline:none;min-width:0}
+input:focus,select:focus{border-color:var(--accent)}
+input[type=text]{flex:1}
+button{cursor:pointer;background:var(--panel2);color:var(--fg);border:1px solid var(--edge);border-radius:5px;padding:5px 10px;font-size:12px;transition:.12s}
+button:hover{border-color:var(--accent);color:var(--accent)}
+button.on{background:#173a2d;border-color:#2c7a58;color:var(--ok)}
+button.primary{background:#1b3a5c;border-color:#326da8;color:#bfe0ff}
+label.field{display:flex;flex-direction:column;gap:3px;flex:1;min-width:92px}
+label.field span{font-size:11px;color:var(--dim)}
+.list{max-height:220px;overflow:auto;border:1px solid var(--edge);border-radius:5px;background:var(--bg)}
+.list .item{padding:4px 9px;cursor:pointer;border-bottom:1px solid #202832;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.list .item:hover{background:#223046}
+.list .item.cur{background:#1b3a5c;color:#bfe0ff}
+.list .empty{padding:10px;color:var(--dim);text-align:center}
+pre{margin:0;white-space:pre-wrap;word-break:break-all;font-size:11.5px;color:#c9d6e6}
+.summary{font-size:12px;color:var(--fg);background:var(--bg);border:1px solid var(--edge);border-radius:5px;padding:7px 9px}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:6px;max-height:200px;overflow:auto}
+.shots a{display:block;border:1px solid var(--edge);border-radius:5px;overflow:hidden;background:var(--bg);text-decoration:none;color:var(--dim);font-size:10px}
+.shots img{width:100%;height:62px;object-fit:contain;display:block;background:#0b0e12}
+.shots span{display:block;padding:2px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bottom{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 12px 12px}
+@media(max-width:760px){.bottom{grid-template-columns:1fr}}
+.log{max-height:170px;overflow:auto;padding:8px 10px;background:var(--bg);border:1px solid var(--edge);border-radius:5px}
+.log .entry{white-space:pre-wrap;word-break:break-all;font-size:11.5px;margin-bottom:7px}
+.log .entry.fail{color:var(--err)}
+#toast{position:fixed;right:16px;bottom:16px;max-width:420px;z-index:20;display:none;background:#3a1f24;border:1px solid var(--err);color:#ffd0d0;border-radius:6px;padding:8px 12px;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>ObjMeshLib · 模型预览控制面板</h1>
+  <span class="tag">LOCAL · TOKEN</span>
+  <span class="muted mono" id="url"></span>
+  <span class="muted" style="font-size:11px" title="完整打开地址见客户端日志或 config/objmeshlib_preview_web.json">令牌见日志 / 配置文件</span>
+  <span class="spacer"></span>
+  <span id="conn"><i class="dot" id="dot"></i><span id="connText">连接中…</span></span>
+  <button id="refresh">刷新</button>
+</header>
+
+<div class="grid">
+  <!-- 模型与候选 -->
+  <section class="card">
+    <h2>模型与候选表</h2>
+    <div class="body">
+      <div class="row">
+        <input type="text" id="dir" placeholder="粘贴目录或 OBJ、BBModel、JSON 文件路径">
+        <button data-cmd="list {v}" data-from="dir" class="primary">打开</button>
+      </div>
+      <div class="row">
+        <button data-cmd="reload">重读当前文件</button>
+        <button data-cmd="list">重新扫描</button>
+        <button data-cmd="hide">隐藏</button>
+      </div>
+      <div class="row">
+        <input type="text" id="res" placeholder="资源包网格 ns:path.obj / .bbmodel">
+        <button data-cmd="mesh {v}" data-from="res">装载</button>
+      </div>
+      <div class="list" id="queue"><div class="empty">尚未扫描目录</div></div>
+      <div class="row">
+        <button data-cmd="prev">上一件</button>
+        <button data-cmd="next">下一件</button>
+        <button data-cmd="help">全部命令帮助</button>
+      </div>
+      <div class="summary mono" id="geom">几何：未解析</div>
+    </div>
+  </section>
+
+  <!-- 预览与变换 -->
+  <section class="card">
+    <h2>显示 · 锚点 · 变换</h2>
+    <div class="body">
+      <div class="row">
+        <button data-toggle="visible" data-on="on" data-off="hide">显示</button>
+        <button data-cmd="here" class="primary">锚到玩家前方</button>
+        <button data-toggle="follow" data-on="follow on" data-off="follow off">跟随视线</button>
+        <button data-toggle="showBox" data-on="box on" data-off="box off">包围盒</button>
+      </div>
+      <div class="row">
+        <label class="field"><span>距离（格）</span>
+          <div class="row"><input type="text" id="dist" data-num="true"><button data-cmd="dist {v}" data-from="dist">应用</button></div>
+        </label>
+        <label class="field"><span>对中</span>
+          <div class="row"><select id="align"><option>center</option><option>ground</option><option>origin</option></select><button data-cmd="align {v}" data-from="align">应用</button></div>
+        </label>
+      </div>
+      <div class="row">
+        <label class="field"><span>缩放 scale</span><input type="text" id="scale"></label>
+        <label class="field"><span>旋转 rot (x y z)</span><input type="text" id="rot"></label>
+        <label class="field"><span>偏移 off (x y z)</span><input type="text" id="off"></label>
+      </div>
+      <div class="row">
+        <button data-cmd="scale {v}" data-from="scale">应用缩放</button>
+        <button data-cmd="rot {v}" data-from="rot">应用旋转</button>
+        <button data-cmd="off {v}" data-from="off">叠加偏移</button>
+        <button data-cmd="yaw 45">+45° 偏航</button>
+      </div>
+      <div class="row">
+        <button data-toggle="spin" data-on="spin on" data-off="spin off">自转</button>
+        <input type="text" id="spinSpeed" style="max-width:90px">
+        <button data-cmd="spin on {v}" data-from="spinSpeed">设速度</button>
+        <button data-cmd="reset">复位变换</button>
+      </div>
+      <div class="row">
+        <button data-toggle="probe" data-on="probe on" data-off="probe off">诊断网格 4×2</button>
+        <button data-toggle="gpu" data-on="gpu on" data-off="gpu off">VBO 提交</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 动画 / 校准 / 截帧 -->
+  <section class="card">
+    <h2>动画 · 校准 · 截帧</h2>
+    <div class="body">
+      <div class="row">
+        <button data-toggle="animate" data-on="anim on" data-off="anim off">播放内嵌动画</button>
+        <label class="field"><span>速率 aspeed</span>
+          <div class="row"><input type="text" id="aspeed"><button data-cmd="aspeed {v}" data-from="aspeed">应用</button></div>
+        </label>
+        <label class="field"><span>定格 atime（秒 / off）</span>
+          <div class="row"><input type="text" id="atime"><button data-cmd="atime {v}" data-from="atime">应用</button></div>
+        </label>
+      </div>
+      <div class="list" id="clips"><div class="empty">当前模型无内嵌动画</div></div>
+      <div class="row">
+        <input type="text" id="sweep" placeholder="扫帧秒数，如 0.2 0.6 1.0">
+        <button data-cmd="asweep {v}" data-from="sweep" class="primary">扫帧</button>
+      </div>
+      <div class="row">
+        <button data-cmd="snap" class="primary">截一帧</button>
+        <button data-toggle="snapOnLoad" data-on="snapauto on" data-off="snapauto off">装载自动截帧</button>
+        <input type="text" id="snapDelay" style="max-width:74px">
+        <button data-cmd="snapdelay {v}" data-from="snapDelay">延迟帧</button>
+      </div>
+      <div class="row">
+        <label class="field"><span>解析 scale</span><input type="text" id="parseScale"></label>
+        <button data-toggle="mirrorZ" data-on="flipz on" data-off="flipz off">镜像 Z</button>
+        <button data-toggle="flipV" data-on="flipv on" data-off="flipv off">翻 V</button>
+        <button data-toggle="doubleSided" data-on="ds on" data-off="ds off">双面</button>
+        <button data-cmd="ps {v}" data-from="parseScale">应用</button>
+      </div>
+      <div class="shots" id="shots"><div class="empty muted">暂无截图</div></div>
+    </div>
+  </section>
+</div>
+
+<div class="bottom">
+  <section class="card">
+    <h2>当前状态（/objpreview info）</h2>
+    <div class="body"><pre id="info">连接中…</pre></div>
+  </section>
+  <section class="card">
+    <h2>命令与回显</h2>
+    <div class="body">
+      <div class="row">
+        <input type="text" id="cmdline" placeholder="输入任意 objpreview 子命令，如 atime 0.6">
+        <button id="exec" class="primary">执行</button>
+      </div>
+      <div class="log mono" id="log"></div>
+    </div>
+  </section>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = null;
+function toast(msg){ const t=$('toast'); t.textContent=msg; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',5000); }
+async function send(raw){
+  const cmd = String(raw||'').trim();
+  if(!cmd) return;
+  try{
+    const r = await fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd})});
+    const j = await r.json();
+    if(!r.ok || j.ok===false) toast('命令失败：'+(j.text||j.error||r.status));
+    await poll();
+    await loadShots();
+  }catch(e){ toast('请求失败：'+e); setConn(false); }
+}
+function val(id){ const el=$(id); return el ? el.value.trim() : ''; }
+function fill(id,v){ const el=$(id); if(el && document.activeElement!==el && v!==null && v!==undefined) el.value=String(v); }
+function setConn(ok,text){ $('dot').className='dot '+(ok?'on':'off'); $('connText').textContent=text||(ok?'已连接':'已断开'); }
+function renderQueue(q){
+  const box=$('queue');
+  if(!q || !q.length){ box.innerHTML='<div class="empty">尚未扫描目录</div>'; return; }
+  box.innerHTML='';
+  for(const it of q){
+    const d=document.createElement('div');
+    d.className='item'+(it.current?' cur':'');
+    d.textContent=(it.current?'* ':'  ')+(it.index+1)+'. '+it.name;
+    d.title=it.path;
+    d.onclick=()=>send('show '+(it.index+1));
+    box.appendChild(d);
+  }
+  const cur=q.find(x=>x.current);
+  if(cur) box.scrollTop = Math.max(0,(cur.index-3)*26);
+}
+function renderClips(clips){
+  const box=$('clips');
+  if(!clips || !clips.length){ box.innerHTML='<div class="empty">当前模型无内嵌动画</div>'; return; }
+  box.innerHTML='';
+  for(const c of clips){
+    const d=document.createElement('div');
+    d.className='item'+(state.currentClip===c.name?' cur':'');
+    d.textContent=c.name+' · '+c.duration.toFixed(2)+'s · '+(c.loop?'循环':'单次')+' · 轨道 '+c.tracks;
+    d.onclick=()=>send('clip '+c.name);
+    box.appendChild(d);
+  }
+}
+function renderToggles(s){
+  document.querySelectorAll('[data-toggle]').forEach(b=>b.classList.toggle('on',!!s[b.dataset.toggle]));
+}
+function render(s){
+  const previous=state;
+  state=s;
+  setConn(true);
+  $('url').textContent=s.url||'';
+  $('info').textContent=s.info||'';
+  const g=s.geometry||{};
+  $('geom').textContent = g.loaded
+    ? `几何：${g.vertices} 顶点 / ${g.triangles} 三角 / ${g.groups} 分组 / ${g.bounds}`
+    : '几何：未解析';
+  if(!previous || s.lastDir!==previous.lastDir) fill('dir', s.lastDir || s.currentFile);
+  fill('dist', s.distance); fill('align', s.align); fill('spinSpeed', s.spinSpeed);
+  const t=s.transform||{};
+  if(t.scale) fill('scale', t.scale.x);
+  if(t.rotation) fill('rot', [t.rotation.x,t.rotation.y,t.rotation.z].join(' '));
+  if(!previous) fill('off', '0 0 0');
+  fill('aspeed', s.animSpeed);
+  fill('atime', Number.isFinite(s.animTime) ? s.animTime : '');
+  fill('snapDelay', s.snapDelay); fill('parseScale', s.parseScale);
+  renderToggles(s);
+  if(!previous || JSON.stringify(previous.queue)!==JSON.stringify(s.queue)) renderQueue(s.queue);
+  if(!previous || previous.currentClip!==s.currentClip || JSON.stringify(previous.clips)!==JSON.stringify(s.clips)) renderClips(s.clips);
+  const log=$('log');
+  const hist=s.history||[];
+  log.innerHTML='';
+  for(const h of hist.slice().reverse()){
+    const e=document.createElement('div');
+    e.className='entry'+(h.startsWith('> ')?'':' fail');
+    e.textContent=h;
+    log.appendChild(e);
+  }
+}
+async function poll(){
+  try{
+    const r=await fetch('/api/state');
+    if(!r.ok) throw new Error(r.status);
+    render(await r.json());
+  }catch(e){ setConn(false,'已断开：'+e); }
+}
+async function loadShots(){
+  try{
+    const r=await fetch('/api/shots');
+    if(!r.ok) return;
+    const arr=await r.json();
+    const box=$('shots');
+    if(!arr.length){ box.innerHTML='<div class="empty muted">暂无截图</div>'; return; }
+    box.innerHTML='';
+    for(const s of arr){
+      const a=document.createElement('a'); a.href=s.url; a.target='_blank';
+      a.innerHTML='<img loading="lazy" src="'+s.url+'" alt="'+s.name+'"><span>'+s.name+'</span>';
+      box.appendChild(a);
+    }
+  }catch(e){}
+}
+document.addEventListener('click',ev=>{
+  const b=ev.target.closest('button[data-cmd],button[data-toggle]');
+  if(!b) return;
+  if(b.dataset.toggle){
+    if(state) send(state[b.dataset.toggle] ? b.dataset.off : b.dataset.on);
+    return;
+  }
+  let cmd=b.dataset.cmd;
+  if(b.dataset.from){
+    const v=val(b.dataset.from);
+    if(cmd.includes('{v}') && !v){ toast('请先填写 '+b.dataset.from); return; }
+    cmd=cmd.replace('{v}',()=>v);
+  }
+  send(cmd);
+});
+$('exec').onclick=()=>{ const c=val('cmdline'); if(c){ send(c); $('cmdline').value=''; } };
+$('dir').addEventListener('keydown',e=>{ if(e.key==='Enter' && val('dir')) send('list '+val('dir')); });
+$('cmdline').addEventListener('keydown',e=>{ if(e.key==='Enter') $('exec').click(); });
+$('refresh').onclick=async()=>{ await poll(); await loadShots(); };
+$('align').addEventListener('change',()=>send('align '+$('align').value));
+poll(); loadShots();
+setInterval(poll,1500);
+setInterval(loadShots,6000);
+</script>
+</body>
+</html>

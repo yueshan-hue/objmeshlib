@@ -15,6 +15,7 @@ import net.objmeshlib.api.debug.IDebugTransform;
 import net.objmeshlib.api.mesh.ObjGeometry;
 import net.objmeshlib.api.mesh.ObjMaterial;
 import net.objmeshlib.api.mesh.ObjMaterialGroup;
+import net.objmeshlib.api.mesh.SkinWeights;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.api.distmarker.OnlyIn;
 import org.jetbrains.annotations.Nullable;
@@ -82,6 +83,25 @@ public final class ObjMeshRenderer {
     @Nullable
     private static volatile GpuBuffers gpuBuffers;
 
+    @Nullable
+    private static volatile Runnable beforeDraw;
+
+    /**
+     * 内部用：登记一个在每次绘制开始前、渲染线程上执行的回调（管理器用来补装懒加载的内嵌贴图）。
+     * 传 {@code null} 取消。
+     */
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public static void installBeforeDraw(@Nullable Runnable hook) {
+        beforeDraw = hook;
+    }
+
+    private static void runBeforeDraw() {
+        Runnable hook = beforeDraw;
+        if (hook != null) {
+            hook.run();
+        }
+    }
+
     private ObjMeshRenderer() {
     }
 
@@ -125,29 +145,37 @@ public final class ObjMeshRenderer {
             int overlay,
             ObjRenderOptions options
     ) {
+        runBeforeDraw();
         List<ObjMaterialGroup> groups = geometry.groups();
         if (groups.isEmpty() || geometry.vertexCount() == 0) {
             return;
         }
         Scratch s = SCRATCH.get();
         int tint = combineTint(options);
-        boolean gpuAllowed = canUseGpu(options, light, overlay, tint);
+        boolean skinned = geometry.hasSkinWeights() && pose != null;
+        // 平滑蒙皮顶点属性不在 VBO 布局里；有权重时强制 CPU
+        boolean gpuAllowed = !skinned && canUseGpu(options, light, overlay, tint);
 
         for (int i = 0, n = groups.size(); i < n; i++) {
             ObjMaterialGroup group = groups.get(i);
             if (group.triangleCount() == 0) {
                 continue;
             }
+            if (isGroupHidden(pose, group.boneName())) {
+                continue;
+            }
             ObjMaterial material = resolveMaterial(group.material(), options);
             RenderType renderType = options.renderTypeResolver().apply(material);
 
             poseStack.pushPose();
-            applyTransforms(poseStack, pose, group.boneName(), options, s);
+            // 蒙皮时分组骨矩阵改由每顶点混合，这里只叠调试变换
+            applyTransforms(poseStack, skinned ? null : pose, skinned ? null : group.boneName(), options, s);
             if (gpuAllowed && drawGpu(geometry.source(), i, renderType, poseStack, s)) {
                 poseStack.popPose();
                 continue;
             }
-            submitCpu(geometry, group, material, options, renderType, poseStack, buffers, light, overlay, tint);
+            submitCpu(geometry, group, material, options, renderType, poseStack, buffers, light, overlay, tint,
+                    skinned ? pose : null);
             poseStack.popPose();
         }
     }
@@ -163,6 +191,7 @@ public final class ObjMeshRenderer {
             int overlay,
             ObjRenderOptions options
     ) {
+        runBeforeDraw();
         List<ObjMaterialGroup> groups = geometry.groups();
         if (groupIndex < 0 || groupIndex >= groups.size()) {
             return;
@@ -171,17 +200,24 @@ public final class ObjMeshRenderer {
         if (group.triangleCount() == 0) {
             return;
         }
+        if (isGroupHidden(pose, group.boneName())) {
+            return;
+        }
         Scratch s = SCRATCH.get();
         int tint = combineTint(options);
         ObjMaterial material = resolveMaterial(group.material(), options);
         RenderType renderType = options.renderTypeResolver().apply(material);
 
+        boolean skinned = geometry.hasSkinWeights() && pose != null;
         poseStack.pushPose();
-        applyTransforms(poseStack, pose, group.boneName(), options, s);
-        if (!(canUseGpu(options, light, overlay, tint)
-                && drawGpu(geometry.source(), groupIndex, renderType, poseStack, s))) {
-            submitCpu(geometry, group, material, options, renderType, poseStack, buffers, light, overlay, tint);
+        applyTransforms(poseStack, skinned ? null : pose, skinned ? null : group.boneName(), options, s);
+        if (!skinned && canUseGpu(options, light, overlay, tint)
+                && drawGpu(geometry.source(), groupIndex, renderType, poseStack, s)) {
+            poseStack.popPose();
+            return;
         }
+        submitCpu(geometry, group, material, options, renderType, poseStack, buffers, light, overlay, tint,
+                skinned ? pose : null);
         poseStack.popPose();
     }
 
@@ -199,16 +235,21 @@ public final class ObjMeshRenderer {
             RenderType renderType,
             ObjRenderOptions options
     ) {
+        runBeforeDraw();
         Scratch s = SCRATCH.get();
         int tint = combineTint(options);
+        boolean skinned = geometry.hasSkinWeights() && pose != null;
         for (ObjMaterialGroup group : geometry.groups()) {
             if (group.triangleCount() == 0) {
                 continue;
             }
+            if (isGroupHidden(pose, group.boneName())) {
+                continue;
+            }
             poseStack.pushPose();
-            applyTransforms(poseStack, pose, group.boneName(), options, s);
+            applyTransforms(poseStack, skinned ? null : pose, skinned ? null : group.boneName(), options, s);
             submitCpu(geometry, group, resolveMaterial(group.material(), options), options,
-                    renderType, poseStack, buffers, light, overlay, tint);
+                    renderType, poseStack, buffers, light, overlay, tint, skinned ? pose : null);
             poseStack.popPose();
         }
     }
@@ -225,6 +266,43 @@ public final class ObjMeshRenderer {
         render(geometry, null, poseStack, buffers, light, overlay, options);
     }
 
+    /**
+     * 同模型多实例提交（变换批处理）。
+     *
+     * <p>对每个非空 {@code instanceTransforms[i]}：在 {@code poseStack} 上乘上该矩阵后调用
+     * {@link #render}。常驻 VBO 仍按实例分别 {@code glDraw}（共享同一份显存对象，只换模型矩阵），
+     * 不是硬件 {@code glDrawElementsInstanced}——那需要改 shader / 顶点格式，会破坏既有上传契约。
+     *
+     * <p>{@code instanceTransforms} 为 {@code null} 或空时直接返回。默认单实例路径不变。
+     */
+    public void renderBatch(
+            ObjGeometry geometry,
+            @Nullable SkeletonPose pose,
+            PoseStack poseStack,
+            @Nullable Matrix4f[] instanceTransforms,
+            MultiBufferSource buffers,
+            int light,
+            int overlay,
+            ObjRenderOptions options
+    ) {
+        if (instanceTransforms == null || instanceTransforms.length == 0) {
+            return;
+        }
+        Scratch s = SCRATCH.get();
+        for (Matrix4f inst : instanceTransforms) {
+            if (inst == null) {
+                continue;
+            }
+            poseStack.pushPose();
+            poseStack.last().pose().mul(inst);
+            poseStack.last().normal().mul(s.normalOf.set(inst).normal());
+            render(geometry, pose, poseStack, buffers, light, overlay, options);
+            poseStack.popPose();
+        }
+    }
+
+
+
     // ------------------------------------------------------------------
     // 内部实现
     // ------------------------------------------------------------------
@@ -233,6 +311,12 @@ public final class ObjMeshRenderer {
     private static final class Scratch {
         final Matrix4f bone = new Matrix4f();
         final Matrix4f modelView = new Matrix4f();
+        final Matrix4f skin = new Matrix4f();
+        final Matrix4f skinAccum = new Matrix4f();
+        final Matrix3f normalOf = new Matrix3f();
+        final Matrix3f skinNormal = new Matrix3f();
+        final float[] skinAcc = new float[16];
+        final float[] skinTmp = new float[16];
     }
 
     private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
@@ -261,6 +345,11 @@ public final class ObjMeshRenderer {
     private static ObjMaterial resolveMaterial(ObjMaterial material, ObjRenderOptions options) {
         Boolean override = options.doubleSidedOverride();
         return override == null ? material : material.withDoubleSided(override);
+    }
+
+    /** 姿态要求隐藏该骨（或祖先）时跳过分组。无姿态 / 无绑骨 → 画。 */
+    private static boolean isGroupHidden(@Nullable SkeletonPose pose, @Nullable String boneName) {
+        return pose != null && boneName != null && !pose.isHierarchyVisible(boneName);
     }
 
     /** 调试变换 + 骨骼模型矩阵，依次叠加到已经 push 过的栈顶。 */
@@ -292,6 +381,10 @@ public final class ObjMeshRenderer {
     /** VBO 路径的准入判定，理由见类注释。 */
     private static boolean canUseGpu(ObjRenderOptions options, int light, int overlay, int tint) {
         if (!options.gpuBuffers()) {
+            return false;
+        }
+        if (options.hasUvScroll()) {
+            // VBO 顶点 UV 已烘进显存，滚动只能走 CPU
             return false;
         }
         GpuBuffers gpu = gpuBuffers;
@@ -345,7 +438,8 @@ public final class ObjMeshRenderer {
             MultiBufferSource buffers,
             int light,
             int overlay,
-            int tint
+            int tint,
+            @Nullable SkeletonPose skinPose
     ) {
         VertexConsumer out = buffers.getBuffer(renderType);
         PoseStack.Pose entry = poseStack.last();
@@ -354,14 +448,18 @@ public final class ObjMeshRenderer {
         int color = resolveColor(material, options, tint);
         float[] src = geometry.vertices();
         int[] indices = group.triangleIndices();
+        float uOff = options.uvScrollU();
+        float vOff = options.uvScrollV();
+        SkinWeights skin = skinPose == null ? null : geometry.skinWeights();
+        Scratch scratch = skin == null ? null : SCRATCH.get();
         for (int t = 0, e = indices.length; t < e; t += 3) {
             int a = indices[t];
             int b = indices[t + 1];
             int c = indices[t + 2];
-            putVertex(out, src, a, m, nm, color, overlay, light);
-            putVertex(out, src, b, m, nm, color, overlay, light);
-            putVertex(out, src, c, m, nm, color, overlay, light);
-            putVertex(out, src, c, m, nm, color, overlay, light);
+            putVertex(out, src, a, m, nm, color, overlay, light, uOff, vOff, skinPose, skin, scratch);
+            putVertex(out, src, b, m, nm, color, overlay, light, uOff, vOff, skinPose, skin, scratch);
+            putVertex(out, src, c, m, nm, color, overlay, light, uOff, vOff, skinPose, skin, scratch);
+            putVertex(out, src, c, m, nm, color, overlay, light, uOff, vOff, skinPose, skin, scratch);
         }
     }
 
@@ -397,14 +495,55 @@ public final class ObjMeshRenderer {
             Matrix3f nm,
             int color,
             int overlay,
-            int light
+            int light,
+            float uOff,
+            float vOff,
+            @Nullable SkeletonPose skinPose,
+            @Nullable SkinWeights skin,
+            @Nullable Scratch scratch
     ) {
         int o = index * ObjGeometry.STRIDE_FLOATS;
-        Vector3f p = m.transformPosition(src[o], src[o + 1], src[o + 2], POS.get());
-        Vector3f n = nm.transform(src[o + 3], src[o + 4], src[o + 5], NRM.get());
+        float x = src[o];
+        float y = src[o + 1];
+        float z = src[o + 2];
+        float nx = src[o + 3];
+        float ny = src[o + 4];
+        float nz = src[o + 5];
+        if (skin != null && skinPose != null && scratch != null) {
+            // 线性混合蒙皮：逐元素 sum(w_i * M_i)，不能用 Matrix4f.scale（会破坏仿射齐次项）
+            java.util.Arrays.fill(scratch.skinAcc, 0.0F);
+            boolean any = false;
+            for (int k = 0; k < SkinWeights.MAX_INFLUENCES; k++) {
+                int bi = skin.boneIndex(index, k);
+                float w = skin.weight(index, k);
+                if (bi < 0 || w <= 0.0F) {
+                    continue;
+                }
+                skinPose.modelMatrix(bi, scratch.skin);
+                scratch.skin.get(scratch.skinTmp);
+                for (int i = 0; i < 16; i++) {
+                    scratch.skinAcc[i] += scratch.skinTmp[i] * w;
+                }
+                any = true;
+            }
+            if (any) {
+                scratch.skinAccum.set(scratch.skinAcc);
+                Vector3f lp = scratch.skinAccum.transformPosition(x, y, z, POS.get());
+                x = lp.x();
+                y = lp.y();
+                z = lp.z();
+                scratch.skinNormal.set(scratch.skinAccum).normal();
+                Vector3f ln = scratch.skinNormal.transform(nx, ny, nz, NRM.get());
+                nx = ln.x();
+                ny = ln.y();
+                nz = ln.z();
+            }
+        }
+        Vector3f p = m.transformPosition(x, y, z, POS.get());
+        Vector3f n = nm.transform(nx, ny, nz, NRM.get());
         out.addVertex(p.x(), p.y(), p.z())
                 .setColor(color)
-                .setUv(src[o + 6], src[o + 7])
+                .setUv(src[o + 6] + uOff, src[o + 7] + vOff)
                 .setOverlay(overlay)
                 .setLight(light)
                 .setNormal(n.x(), n.y(), n.z());

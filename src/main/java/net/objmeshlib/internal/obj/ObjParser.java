@@ -9,7 +9,10 @@ import net.objmeshlib.api.ObjParseOptions;
 import net.objmeshlib.api.math.ObjMath;
 import net.objmeshlib.api.mesh.ObjGeometry;
 import net.objmeshlib.api.mesh.ObjMaterial;
+import net.objmeshlib.api.anim.AnimationResource;
+import net.objmeshlib.api.anim.Skeleton;
 import net.objmeshlib.api.mesh.ObjMaterialGroup;
+import net.objmeshlib.internal.bb.ModelSpace;
 import net.objmeshlib.internal.mesh.VertexTable;
 import net.objmeshlib.internal.util.ObjLog;
 import org.jetbrains.annotations.Nullable;
@@ -72,6 +75,16 @@ public final class ObjParser {
 
     /** 从任意Reader解析（便于单元测试与外部自带文本）。 */
     public ObjGeometry parse(ResourceLocation objLocation, BufferedReader reader, ObjParseOptions options) throws IOException {
+        return parse(objLocation, reader, options, this::parseMaterials);
+    }
+
+    @FunctionalInterface
+    interface MaterialLoader {
+        Map<String, ObjMaterial> load(ResourceLocation obj, List<String> files) throws IOException;
+    }
+
+    static ObjGeometry parse(ResourceLocation objLocation, BufferedReader reader, ObjParseOptions options,
+                             MaterialLoader loader) throws IOException {
         List<Vector3f> positions = new ArrayList<>();
         List<Vector2f> uvs = new ArrayList<>();
         List<Vector3f> normals = new ArrayList<>();
@@ -105,10 +118,15 @@ public final class ObjParser {
                         faces.add(new Face(corners, currentMaterial, currentGroup, currentSmoothing));
                     }
                 }
-                case "usemtl" -> currentMaterial = n > 1 ? tokenizer.get(1) : null;
+                case "usemtl" -> currentMaterial = n > 1 ? tokenizer.tail(1) : null;
                 case "mtllib" -> {
-                    if (n > 1) {
-                        mtlFiles.add(tokenizer.get(1));
+                    // 既接受同一行多份库，也保留未加引号的文件名中的空格。
+                    int start = 1;
+                    for (int i = 1; i < n; i++) {
+                        if (i == n - 1 || tokenizer.get(i).toLowerCase(Locale.ROOT).endsWith(".mtl")) {
+                            mtlFiles.add(tokenizer.join(start, i + 1));
+                            start = i + 1;
+                        }
                     }
                 }
                 case "g", "o" -> currentGroup = n > 1 ? tokenizer.get(1) : "";
@@ -119,7 +137,7 @@ public final class ObjParser {
             }
         }
 
-        Map<String, ObjMaterial> materials = parseMaterials(objLocation, mtlFiles);
+        Map<String, ObjMaterial> materials = loader.load(objLocation, mtlFiles);
         return build(objLocation, options, positions, uvs, normals, faces, materials);
     }
 
@@ -154,7 +172,7 @@ public final class ObjParser {
     // 网格构建
     // ------------------------------------------------------------------
 
-    private ObjGeometry build(
+    private static ObjGeometry build(
             ResourceLocation objLocation,
             ObjParseOptions options,
             List<Vector3f> positions,
@@ -336,7 +354,28 @@ public final class ObjParser {
         if (groups.isEmpty()) {
             ObjLog.debug("{} 未产生任何三角形（v={}, f={}）", objLocation, positions.size(), faces.size());
         }
-        return new ObjGeometry(objLocation, vertices, groups, VertexTable.computeBounds(vertices), stats);
+        // 非默认 scale 时记下模型空间并挂 clips-empty 骨架，供自定义 JSON 位移换算。
+        // 默认 scale=1 不记录，自定义 JSON 保持 OBJ 文件单位（与文档一致）。
+        AnimationResource embedded = null;
+        if (options.scale() != 1.0F) {
+            Skeleton.Builder sb = Skeleton.builder();
+            sb.bone("root", null);
+            java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+            seen.add("root");
+            for (ObjMaterialGroup g : groups) {
+                String bone = g.boneName();
+                if (bone == null || bone.isEmpty() || !seen.add(bone)) {
+                    continue;
+                }
+                sb.bone(bone, "root");
+            }
+            Skeleton skeleton = sb.build();
+            ModelSpace.remember(skeleton, options);
+            embedded = new AnimationResource(objLocation, skeleton, java.util.Map.of());
+        }
+        return embedded == null
+                ? new ObjGeometry(objLocation, vertices, groups, VertexTable.computeBounds(vertices), stats)
+                : new ObjGeometry(objLocation, vertices, groups, VertexTable.computeBounds(vertices), stats, embedded);
     }
 
     /** 分组名 → 骨骼名；空分组回退用材质名，再由使用方的 resolver 决定是否命中骨架。 */

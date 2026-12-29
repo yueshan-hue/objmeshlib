@@ -52,8 +52,10 @@ import org.jetbrains.annotations.ApiStatus;
  *
  * <h2>容错</h2>
  * 字段缺失一律降级而不是报错：没有 {@code outliner} 就把所有元素当平铺；
- * 没有 {@code uv} 就给 (0.5, 0.5)；{@code box_uv:true}（盒展开 UV）暂不支持，
- * 会 warn 并按面铺满整张图。单个文件失败由 {@code MeshManagerImpl} 隔离。
+ * 没有 {@code uv} 就给 (0.5, 0.5)；{@code box_uv:true}（盒展开 UV）无需自己展开——
+ * Blockbench 存工程时会把展开结果写进 {@code faces[].uv}，这里直接采用并记 debug。{@code geo.json}
+ * 一侧才需要真正展开（导出件只留 {@code uv:[u,v]} 偏移），见 {@code GeoJsonParser} 的 unfoldBoxUv。
+ * 单个文件失败由 {@code MeshManagerImpl} 隔离。
  */
 @ApiStatus.Internal
 public final class BbModelParser {
@@ -167,6 +169,8 @@ public final class BbModelParser {
         if (animation.isEmpty()) {
             return build(source, options, faces, uvSpace);
         }
+        // 记录骨架所在的烘焙空间，供外部自定义动画 JSON 绑定到本模型时换算单位。
+        ModelSpace.remember(animation.skeleton(), options);
         return build(source, options, faces, uvSpace, new net.objmeshlib.api.anim.AnimationResource(
                 source, animation.skeleton(), animation.clips()));
     }

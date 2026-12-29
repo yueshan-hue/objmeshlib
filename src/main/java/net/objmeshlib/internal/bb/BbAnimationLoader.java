@@ -5,11 +5,13 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import net.objmeshlib.api.ObjParseOptions;
 import net.objmeshlib.api.anim.AnimationClip;
+import net.objmeshlib.api.anim.AnimationEvent;
 import net.objmeshlib.api.anim.BoneTrack;
 import net.objmeshlib.api.anim.BoneTrack.RotationKey;
 import net.objmeshlib.api.anim.BoneTrack.VectorKey;
 import net.objmeshlib.api.anim.Skeleton;
 import net.objmeshlib.api.math.ObjMath;
+import net.objmeshlib.internal.anim.AnimationEventParser;
 import net.objmeshlib.internal.util.ObjLog;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Quaternionf;
@@ -71,7 +73,7 @@ import org.jetbrains.annotations.ApiStatus;
  * {@code position / rotation / scale} 完整支持；{@code catmullrom} 交给
  * {@link BoneTrack.Interpolation#CATMULL_ROM}；{@code bezier} 在装载期按句柄烘焙成密集的
  * {@code LINEAR} 子采样（本地语料里 bezier 实际使用 0 处，只有残留句柄字段）；
- * {@code visibility / effect / particle} 记 debug 忽略。
+ * {@code visibility} 解析为 {@link BoneTrack.VisibilityKey}；{@code effect / particle / sound / timeline} 解析为 {@link AnimationEvent}。
  */
 @ApiStatus.Internal
 final class BbAnimationLoader {
@@ -103,18 +105,17 @@ final class BbAnimationLoader {
      */
     static Result load(JsonObject root, Hierarchy hierarchy, Map<String, JsonObject> elementIndex, ObjParseOptions options) {
         JsonArray animations = arrayOrNull(root, "animations");
-        if (animations == null || animations.isEmpty()) {
-            return Result.EMPTY;
-        }
         boolean mirror = options.convertToMinecraftSpace();
         float unit = options.scale();
 
         List<AnimSource> sources = new ArrayList<>();
         Set<String> directElements = new LinkedHashSet<>();
         Map<String, GroupBind> binds = new LinkedHashMap<>();
-        if (!collectSources(animations, hierarchy, elementIndex, sources, directElements, binds)) {
-            return Result.EMPTY;
+        if (animations != null && !animations.isEmpty()) {
+            collectSources(animations, hierarchy, elementIndex, sources, directElements, binds);
         }
+        // 即使没有内嵌剪辑，也从 groups[] 建骨架并记下原点锚点，供外部自定义 JSON 嫁接；
+        // clips 为空时 hasAnimation() 仍为 false（与 geo 一致）。
         Skeleton skeleton = buildSkeleton(hierarchy, binds, directElements, options, mirror, unit);
         if (skeleton == null) {
             return Result.EMPTY;
@@ -126,9 +127,10 @@ final class BbAnimationLoader {
                 registerClip(clips, clip);
             }
         }
-        if (clips.isEmpty()) {
-            ObjLog.debug("bbmodel 的 animations[] 里没有可用关键帧，退回静态模型");
-            return Result.EMPTY;
+        if (clips.isEmpty() && (animations == null || animations.isEmpty())) {
+            ObjLog.debug("bbmodel 无 animations[]，仅导出分组骨架供外部动画使用");
+        } else if (clips.isEmpty()) {
+            ObjLog.debug("bbmodel 的 animations[] 里没有可用关键帧，仅保留分组骨架");
         }
         return new Result(skeleton, clips, directElements);
     }
@@ -137,6 +139,8 @@ final class BbAnimationLoader {
     private static final class AnimSource {
         final JsonObject json;
         final List<TargetSource> targets = new ArrayList<>();
+        /** Blockbench effects animator（uuid/name/type 为 effects），不含骨骼轨道。 */
+        final List<JsonObject> effectAnimators = new ArrayList<>();
 
         AnimSource(JsonObject json) {
             this.json = json;
@@ -242,6 +246,19 @@ final class BbAnimationLoader {
             } else {
                 continue;
             }
+            // 先拆出 effects animator，再解析骨骼目标
+            List<TargetSource> boneTargets = new ArrayList<>();
+            for (TargetSource target : source.targets) {
+                if (isEffectsAnimator(target.uuid, target.json)) {
+                    if (!isEmptyKeyframes(target.json)) {
+                        source.effectAnimators.add(target.json);
+                    }
+                } else {
+                    boneTargets.add(target);
+                }
+            }
+            source.targets.clear();
+            source.targets.addAll(boneTargets);
             for (TargetSource target : source.targets) {
                 GroupBind bind = binds.get(target.uuid);
                 if (bind == null && !binds.containsKey(target.uuid)) {
@@ -251,11 +268,23 @@ final class BbAnimationLoader {
                 }
             }
             source.targets.removeIf(t -> t.bone == null || isEmptyKeyframes(t.json));
-            if (!source.targets.isEmpty()) {
+            if (!source.targets.isEmpty() || !source.effectAnimators.isEmpty()) {
                 sources.add(source);
             }
         }
         return !sources.isEmpty();
+    }
+
+    private static boolean isEffectsAnimator(String uuid, JsonObject animator) {
+        if (uuid != null && "effects".equalsIgnoreCase(uuid)) {
+            return true;
+        }
+        String type = text(animator, "type", null);
+        if (type != null && "effects".equalsIgnoreCase(type)) {
+            return true;
+        }
+        String name = text(animator, "name", null);
+        return name != null && "effects".equalsIgnoreCase(name);
     }
 
     @Nullable
@@ -343,7 +372,7 @@ final class BbAnimationLoader {
                 if (parentBone == null || !added.contains(parentBone)) {
                     parentBone = rootName;
                 }
-                addBone(builder, bone, parentBone, bindOf(binds, uuid), mirror, unit);
+                addBone(builder, bone, parentBone, bindOf(binds, uuid, hierarchy), mirror, unit);
             }
             // 被动画直接引用的元素：父 = 最近祖先分组，局部 = 元素自身变换
             for (String uuid : directElements) {
@@ -355,7 +384,7 @@ final class BbAnimationLoader {
                 if (parentBone == null || !added.contains(parentBone)) {
                     parentBone = rootName;
                 }
-                addBone(builder, bone, parentBone, bindOf(binds, uuid), mirror, unit);
+                addBone(builder, bone, parentBone, bindOf(binds, uuid, hierarchy), mirror, unit);
             }
             return builder.build();
         } catch (RuntimeException e) {
@@ -364,9 +393,22 @@ final class BbAnimationLoader {
         }
     }
 
+    /**
+     * 动画目标用 collectSources 登记的绑定；未被动画点到的分组仍取 {@link Hierarchy#transform}，
+     * 把 origin 换算成烘焙空间锚点，避免外部剪辑绕世界原点转而拆开部件。
+     */
+    /** 动画目标：binds 里一定有登记（可为 null 表示忽略）。 */
     private static GroupBind bindOf(Map<String, GroupBind> binds, String uuid) {
         GroupBind bind = binds.get(uuid);
         return bind == null ? GroupBind.IDENTITY : bind;
+    }
+
+    private static GroupBind bindOf(Map<String, GroupBind> binds, String uuid, Hierarchy hierarchy) {
+        if (binds.containsKey(uuid)) {
+            GroupBind bind = binds.get(uuid);
+            return bind == null ? GroupBind.IDENTITY : bind;
+        }
+        return GroupBind.of(hierarchy.transform(uuid));
     }
 
     private static void addBone(Skeleton.Builder builder, String name, @Nullable String parent, GroupBind bind,
@@ -438,9 +480,7 @@ final class BbAnimationLoader {
             VectorKey[] position = vectorTrack(byChannel.get("position"), bind, ChannelType.POSITION, mirror, unit);
             VectorKey[] scale = vectorTrack(byChannel.get("scale"), bind, ChannelType.SCALE, mirror, unit);
             RotationKey[] rotation = rotationTrack(byChannel.get("rotation"), bind, order, mirror);
-            if (byChannel.containsKey("visibility")) {
-                ObjLog.debug("动画 {} 的 {} 有 visibility 关键帧，本库暂不做逐部件显隐", name, target.bone);
-            }
+            BoneTrack.VisibilityKey[] visibility = visibilityTrack(byChannel.get("visibility"));
             for (VectorKey key : position) {
                 maxTime = Math.max(maxTime, key.time());
             }
@@ -450,16 +490,37 @@ final class BbAnimationLoader {
             for (RotationKey key : rotation) {
                 maxTime = Math.max(maxTime, key.time());
             }
-            if (position.length == 0 && scale.length == 0 && rotation.length == 0) {
+            for (BoneTrack.VisibilityKey key : visibility) {
+                maxTime = Math.max(maxTime, key.time());
+            }
+            if (position.length == 0 && scale.length == 0 && rotation.length == 0 && visibility.length == 0) {
                 continue;
             }
-            tracks.add(new BoneTrack(target.bone, position, rotation, scale, order));
+            tracks.add(new BoneTrack(target.bone, position, rotation, scale, visibility, order));
         }
-        if (tracks.isEmpty()) {
+        List<AnimationEvent> events = new ArrayList<>();
+        try {
+            for (JsonObject effectAnimator : source.effectAnimators) {
+                AnimationEventParser.readBbEffectKeyframes(effectAnimator.get("keyframes"), events);
+            }
+            // 骨骼 animator 上误挂的 effect/particle/sound/timeline 通道
+            for (TargetSource target : source.targets) {
+                AnimationEventParser.readBbEffectKeyframes(target.json.get("keyframes"), events);
+            }
+            AnimationEventParser.sort(events);
+        } catch (Exception ex) {
+            ObjLog.warn("动画 {} 的特效/指令关键帧解析失败，已跳过：{}", name, ex.toString());
+            events = List.of();
+        }
+        float eventMax = 0.0F;
+        for (AnimationEvent event : events) {
+            eventMax = Math.max(eventMax, event.time());
+        }
+        if (tracks.isEmpty() && events.isEmpty()) {
             return null;
         }
-        float duration = Math.max(declared, maxTime);
-        return new AnimationClip(name, duration > 0.0F ? duration : 0.05F, loop, speed, tracks);
+        float duration = Math.max(declared, Math.max(maxTime, eventMax));
+        return new AnimationClip(name, duration > 0.0F ? duration : 0.05F, loop, speed, tracks, events);
     }
 
     private static boolean isLooping(JsonObject animation) {
@@ -480,7 +541,7 @@ final class BbAnimationLoader {
         String base = clip.name();
         int suffix = 1;
         while (clips.containsKey(stored.name())) {
-            stored = new AnimationClip(base + '#' + suffix++, clip.durationSeconds(), clip.loop(), clip.speed(), clip.tracks());
+            stored = clip.withName(base + '#' + suffix++);
         }
         clips.put(stored.name(), stored);
         // 「animation.model.idle」同时用末段短名注册别名，方便 UI 与外部代码直接写 idle
@@ -591,6 +652,11 @@ final class BbAnimationLoader {
         switch (channel) {
             case "position", "rotation", "scale", "visibility" -> {
                 // 继续
+            }
+            case "effect", "effects", "particle", "particles", "sound", "sounds",
+                 "timeline", "instruction", "instructions" -> {
+                // 特效/指令由 AnimationEventParser 另行收集，不进骨骼轨道
+                return;
             }
             default -> {
                 ignoredChannels.add(channel);
@@ -751,6 +817,27 @@ final class BbAnimationLoader {
                 yield value == 0.0F ? MIN_SCALE : value;
             }
         };
+    }
+
+    /**
+     * Blockbench {@code visibility} 通道：data_points 的 x（或标量）&gt; 0.5 为可见。
+     * 缺省按 STEP 阶跃，与 Blockbench 时间轴开关一致。
+     */
+    private static BoneTrack.VisibilityKey[] visibilityTrack(@Nullable List<RawKey> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return new BoneTrack.VisibilityKey[0];
+        }
+        List<Sample> samples = expand(raw);
+        List<BoneTrack.VisibilityKey> out = new ArrayList<>(samples.size());
+        for (Sample s : samples) {
+            float v = s.value[0];
+            boolean visible = v > 0.5F;
+            BoneTrack.Interpolation interp = s.interpolation == BoneTrack.Interpolation.LINEAR
+                    ? BoneTrack.Interpolation.LINEAR
+                    : BoneTrack.Interpolation.STEP;
+            out.add(new BoneTrack.VisibilityKey(s.time, visible, interp));
+        }
+        return out.toArray(new BoneTrack.VisibilityKey[0]);
     }
 
     private static VectorKey[] vectorTrack(

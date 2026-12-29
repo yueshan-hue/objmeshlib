@@ -4,6 +4,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.resources.ResourceLocation;
 import net.objmeshlib.api.anim.AnimationPlayer;
+import net.objmeshlib.api.anim.AttackActions;
 import net.objmeshlib.api.anim.AnimationResource;
 import net.objmeshlib.api.anim.SkeletonPose;
 import net.objmeshlib.api.debug.DebugTransform;
@@ -51,6 +52,10 @@ public final class ObjInstance {
     private IDebugTransform lastDebug;
     @Nullable
     private ObjRenderOptions debugBoundOptions;
+
+    /** 代码侧直接绑定的动画资源；优先于 {@link #animationLocation} 与内嵌动画。 */
+    @Nullable
+    private AnimationResource customAnimation;
 
     @Nullable
     private AnimationResource boundResource;
@@ -162,23 +167,49 @@ public final class ObjInstance {
     }
 
     /**
-     * 生效的动画资源：显式绑定的 {@code animationLocation} 优先，
-     * 找不到（或压根没绑）时回退到网格自带内嵌动画（{@code .bbmodel} 的 {@code animations[]}）。
+     * 生效的动画资源优先级：
+     * <ol>
+     *     <li>{@link #setAnimation(AnimationResource)} 代码绑定；</li>
+     *     <li>显式 {@code animationLocation}（资源包 / {@link ObjMeshLib#putAnimation}）；</li>
+     *     <li>网格自带内嵌动画（{@code .bbmodel} 的 {@code animations[]}）。</li>
+     * </ol>
      */
     @Nullable
     private AnimationResource resolveAnimation() {
+        if (this.customAnimation != null) {
+            return adaptToModel(this.customAnimation);
+        }
         if (this.animationLocation != null) {
             AnimationResource external = ObjMeshLib.meshes().animation(this.animationLocation);
             if (external != null) {
-                return external;
+                return adaptToModel(external);
             }
         }
         ObjGeometry geometry = geometry();
         return geometry == null ? null : geometry.embeddedAnimation();
     }
 
-    /** 本实例能不能动起来：绑了外部动画，或网格自带内嵌动画。 */
+    /**
+     * 自带骨架的自定义动画 JSON 以文件单位书写。若本实例的模型骨架记录了非恒等的模型空间
+     * （原版 json / geo 默认 scale 1/16），返回换算到烘焙顶点空间的副本；OBJ 等未记录空间的模型原样返回。
+     */
+    private AnimationResource adaptToModel(AnimationResource resource) {
+        if (!net.objmeshlib.internal.bb.ModelSpace.isFileUnitCustom(resource)) {
+            return resource;
+        }
+        ObjGeometry geometry = geometry();
+        AnimationResource embedded = geometry == null ? null : geometry.embeddedAnimation();
+        if (embedded == null) {
+            return resource;
+        }
+        return net.objmeshlib.internal.bb.ModelSpace.adaptCustom(resource, embedded.skeleton());
+    }
+
+    /** 本实例能不能动起来：代码绑定、外部动画 id、或网格自带内嵌动画。 */
     public boolean hasAnimation() {
+        if (this.customAnimation != null) {
+            return !this.customAnimation.clips().isEmpty();
+        }
         if (this.animationLocation != null) {
             return true;
         }
@@ -206,7 +237,26 @@ public final class ObjInstance {
         return this;
     }
 
-    /** 播放动画；{@code null} 表示停止并回到绑定姿态。 */
+    /**
+     * 把一份代码构建（或任意）的 {@link AnimationResource} 绑到本实例。
+     * 优先级高于 {@link #animationLocation()} 与网格内嵌动画；传 {@code null} 取消绑定。
+     * 绑定后请再 {@link #play(String)} 指定剪辑名。
+     */
+    public ObjInstance setAnimation(@Nullable AnimationResource resource) {
+        this.customAnimation = resource;
+        // 迫使下次 player() 按新资源重建
+        this.player = null;
+        this.boundResource = null;
+        return this;
+    }
+
+    /** 当前代码绑定的动画；未绑定时为 {@code null}（仍可能走 id / 内嵌）。 */
+    @Nullable
+    public AnimationResource customAnimation() {
+        return this.customAnimation;
+    }
+
+        /** 播放动画；{@code null} 表示停止并回到绑定姿态。 */
     public ObjInstance play(@Nullable String clip) {
         return play(clip, 0.0F);
     }
@@ -222,7 +272,53 @@ public final class ObjInstance {
         return this;
     }
 
+    public ObjInstance playOverlay(@Nullable String clip) {
+        return playOverlay(clip, 0.0F);
+    }
+
+    public ObjInstance playOverlay(@Nullable String clip, float fadeSeconds) {
+        player().playOverlay(clip, fadeSeconds);
+        return this;
+    }
+
+    public ObjInstance stopOverlay() {
+        player().stopOverlay();
+        return this;
+    }
+
+    public ObjInstance onFinished(AnimationPlayer.CompletionListener listener) {
+        player().onFinished(listener);
+        return this;
+    }
+
+    /** 时间轴事件（特效 / 粒子 / 音效 / 指令）主监听。 */
+    public ObjInstance onAnimationEvent(AnimationPlayer.EventListener listener) {
+        player().onEvent(listener);
+        return this;
+    }
+
+    /** 攻击方式接入（同一实例复用同一 {@link AttackActions}）。 */
+    public AttackActions attacks() {
+        return player().attacks();
+    }
+
+    /** 以 overlay 播放已声明或同名的攻击样式。 */
+    public ObjInstance playAttack(String style) {
+        attacks().play(style);
+        return this;
+    }
+
+    public ObjInstance playAttack(String style, float fadeSeconds) {
+        attacks().play(style, fadeSeconds);
+        return this;
+    }
+
+    public boolean isAnimFinished() {
+        return player().isFinished();
+    }
+
     public ObjInstance stop() {
+
         this.clipName = null;
         this.clipTime = 0.0F;
         player().stop();

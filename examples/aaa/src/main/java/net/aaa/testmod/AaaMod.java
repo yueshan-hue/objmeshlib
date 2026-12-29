@@ -34,6 +34,9 @@ import net.objmeshlib.api.ObjMeshLib;
  *         配对的 {@code .animation.json} 出剪辑），动画验收。</li>
  * </ul>
  *
+ * <p>另有三只 {@code aaa:coffin_gl / coffin_obj / bb_obj}（见 {@link AaaAbTest}）同用一份
+ * {@code coffin.geo.json}，分别交给 GeckoLib 与本桥的实体渲染器，做 1.4.0 §1.2 的左右对照。
+ *
  * <p>四个方块都用 {@code RenderShape.INVISIBLE} + BlockEntity 渲染通路，
  * 把模型完全交给库解析与绘制；库不预注册任何东西，注册发生在本 mod 客户端初始化里。
  */
@@ -127,6 +130,8 @@ public final class AaaMod {
         ITEMS.register(modBus);
         BLOCK_ENTITIES.register(modBus);
         TABS.register(modBus);
+        // A/B 对照用的实体（1.4.0 §1.2 验收载体）：通用侧登记，服务端也要有
+        AaaAbTest.registerCommon(modBus);
 
         if (dist == Dist.CLIENT) {
             // 验收 A/B 的核心调用：模型 id 由使用方决定，库按扩展名分派解析器。

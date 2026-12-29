@@ -1,5 +1,10 @@
 pluginManagement {
     repositories {
+        // 可选的离线 Maven 镜像。新检出或联网构建沿用常规仓库。
+        def mirror = file('.gradle/objmeshlib-maven')
+        if (gradle.startParameter.offline && mirror.isDirectory()) {
+            maven { url = mirror.toURI() }
+        }
         mavenLocal()
         maven { name = 'NeoForged'; url = 'https://maven.neoforged.net/releases' }
         gradlePluginPortal()
@@ -19,5 +24,13 @@ pluginManagement {
 
 // 说明：这里刻意没有用 org.gradle.toolchains.foojay-resolver-convention。
 // JDK 21 由本地工具链（或 JAVA_HOME）提供，联网下载 JDK 在离线环境只会拖慢构建。
+
+// 在 ModDevGradle 注册远程仓库之前加入镜像，避免只命中缓存中的 POM 而找不到 jar。
+def mirror = file('.gradle/objmeshlib-maven')
+if (gradle.startParameter.offline && mirror.isDirectory()) {
+    gradle.beforeProject { project ->
+        project.repositories.maven { url = mirror.toURI() }
+    }
+}
 
 rootProject.name = 'ObjMeshLib'

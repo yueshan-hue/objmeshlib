@@ -20,6 +20,15 @@ bin/
 .classpath
 .project
 .qoder/
+.workbuddy/
+_agent_out/
+backup-before-ingame-t7/
+*.miora
+*.bak-agent
+*.bak-t5
+
+# GeckoLib 仅供本机的 A/B 对照示例使用，源码仓库不分发第三方 jar。
+examples/aaa/libs/geckolib-*.jar
 
 # 说明：保留 .vscode/launch.json（内含 Client / Data / Server 运行配置）
 
@@ -29,6 +38,7 @@ bin/
 # *.png/*.txt/*.md = 截图/取证/临时文档，不代指向任何交付物。
 .ref/mc/
 .ref/srcjar/
+.ref/bbsrc/
 .ref/pngcheck/
 .ref/probe/
 .ref/tmp/
@@ -36,6 +46,11 @@ bin/
 .ref/*.png
 .ref/*.txt
 .ref/*.md
+
+# .ref/icon/ 子目录默认入库（grid.txt / build.ps1 / README.md / verify.ps1），
+# 只忽略脚本产物 PNG 与临时日志；改图只改 grid.txt，重新跑 build.ps1 即可。
+.ref/icon/objmeshlib-16.png
+.ref/icon/*.out
 
 # ---- 系统 ----
 .DS_Store

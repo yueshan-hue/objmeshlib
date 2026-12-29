@@ -6,7 +6,7 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 /**
- * 单根骨骼的动画轨道：平移 / 旋转 / 缩放三组关键帧，任一组可为空。
+ * 单根骨骼的动画轨道：平移 / 旋转 / 缩放 / 显隐四组关键帧，任一组可为空。
  *
  * <p>插值语义（对应 {@link Interpolation}）：
  * <ul>
@@ -72,22 +72,45 @@ public final class BoneTrack {
         }
     }
 
+    /**
+     * 部件显隐关键帧。{@code visible=false} 时渲染器跳过绑到该骨骼（及其子孙）的分组。
+     * Blockbench 的 {@code visibility} 通道通常是 0/1 阶跃，默认 {@link Interpolation#STEP}。
+     */
+    public record VisibilityKey(float time, boolean visible, Interpolation interpolation) {
+        public VisibilityKey(float time, boolean visible) {
+            this(time, visible, Interpolation.STEP);
+        }
+    }
+
     private final String boneName;
     private final VectorKey[] positionKeys;
     private final RotationKey[] rotationKeys;
     private final VectorKey[] scaleKeys;
+    private final VisibilityKey[] visibilityKeys;
     private final String rotationOrder;
 
     public BoneTrack(String boneName, VectorKey[] positionKeys, RotationKey[] rotationKeys, VectorKey[] scaleKeys) {
-        this(boneName, positionKeys, rotationKeys, scaleKeys, ObjMath.ORDER_XYZ);
+        this(boneName, positionKeys, rotationKeys, scaleKeys, null, ObjMath.ORDER_XYZ);
     }
 
     public BoneTrack(String boneName, VectorKey[] positionKeys, RotationKey[] rotationKeys, VectorKey[] scaleKeys,
             String rotationOrder) {
+        this(boneName, positionKeys, rotationKeys, scaleKeys, null, rotationOrder);
+    }
+
+    public BoneTrack(
+            String boneName,
+            VectorKey[] positionKeys,
+            RotationKey[] rotationKeys,
+            VectorKey[] scaleKeys,
+            @Nullable VisibilityKey[] visibilityKeys,
+            String rotationOrder
+    ) {
         this.boneName = boneName;
         this.positionKeys = positionKeys == null ? new VectorKey[0] : positionKeys;
         this.rotationKeys = rotationKeys == null ? new RotationKey[0] : rotationKeys;
         this.scaleKeys = scaleKeys == null ? new VectorKey[0] : scaleKeys;
+        this.visibilityKeys = visibilityKeys == null ? new VisibilityKey[0] : visibilityKeys;
         this.rotationOrder = rotationOrder == null ? ObjMath.ORDER_XYZ : rotationOrder;
     }
 
@@ -98,6 +121,21 @@ public final class BoneTrack {
 
     public String boneName() {
         return this.boneName;
+    }
+
+    /** 位置关键帧（只读数组，调用方不得改写其中的向量）。 */
+    public VectorKey[] positionKeys() {
+        return this.positionKeys;
+    }
+
+    /** 旋转关键帧（只读数组）。 */
+    public RotationKey[] rotationKeys() {
+        return this.rotationKeys;
+    }
+
+    /** 缩放关键帧（只读数组）。 */
+    public VectorKey[] scaleKeys() {
+        return this.scaleKeys;
     }
 
     public boolean hasPosition() {
@@ -112,8 +150,17 @@ public final class BoneTrack {
         return this.scaleKeys.length > 0;
     }
 
+    public boolean hasVisibility() {
+        return this.visibilityKeys.length > 0;
+    }
+
+    public VisibilityKey[] visibilityKeys() {
+        return this.visibilityKeys;
+    }
+
     public int keyCount() {
-        return this.positionKeys.length + this.rotationKeys.length + this.scaleKeys.length;
+        return this.positionKeys.length + this.rotationKeys.length
+                + this.scaleKeys.length + this.visibilityKeys.length;
     }
 
     /** 轨道覆盖到的最长时间，用于反推动画长度。 */
@@ -127,6 +174,9 @@ public final class BoneTrack {
         }
         if (this.scaleKeys.length > 0) {
             t = Math.max(t, this.scaleKeys[this.scaleKeys.length - 1].time());
+        }
+        if (this.visibilityKeys.length > 0) {
+            t = Math.max(t, this.visibilityKeys[this.visibilityKeys.length - 1].time());
         }
         return t;
     }
@@ -155,6 +205,9 @@ public final class BoneTrack {
         if (this.scaleKeys.length > 0) {
             Vector3f v = sampleVector(this.scaleKeys, time, SCRATCH_SCALE.get());
             pose.blendScale(bone, v, blendWeight);
+        }
+        if (this.visibilityKeys.length > 0 && blendWeight > 0.5F) {
+            pose.setVisible(bone, sampleVisibility(this.visibilityKeys, time));
         }
     }
 
@@ -260,6 +313,43 @@ public final class BoneTrack {
     }
 
     private static final ThreadLocal<Vector3f> EulerScratch = ThreadLocal.withInitial(Vector3f::new);
+
+    private static boolean sampleVisibility(VisibilityKey[] keys, float time) {
+        if (keys.length == 1) {
+            return keys[0].visible();
+        }
+        int i = upperBoundVisibility(keys, time);
+        if (i <= 0) {
+            return keys[0].visible();
+        }
+        if (i >= keys.length) {
+            return keys[keys.length - 1].visible();
+        }
+        VisibilityKey a = keys[i - 1];
+        VisibilityKey b = keys[i];
+        if (a.interpolation() == Interpolation.STEP || a.interpolation() == Interpolation.BEZIER) {
+            return a.visible();
+        }
+        float span = b.time() - a.time();
+        float t = span <= ObjMath.EPSILON ? 1.0F : (time - a.time()) / span;
+        float av = a.visible() ? 1.0F : 0.0F;
+        float bv = b.visible() ? 1.0F : 0.0F;
+        return (av + (bv - av) * Math.clamp(t, 0.0F, 1.0F)) >= 0.5F;
+    }
+
+    private static int upperBoundVisibility(VisibilityKey[] keys, float time) {
+        int lo = 0;
+        int hi = keys.length;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (keys[mid].time() <= time) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
 
     /** 返回第一个 time 大于给定时间的下标。 */
     private static int upperBound(VectorKey[] keys, float time) {

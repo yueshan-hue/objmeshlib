@@ -29,6 +29,8 @@ public final class ObjRenderOptions {
     private final boolean useMaterialColor;
     private final int tintARGB;
     private final float alpha;
+    private final float uvScrollU;
+    private final float uvScrollV;
     @Nullable
     private final Boolean doubleSidedOverride;
     @Nullable
@@ -40,6 +42,8 @@ public final class ObjRenderOptions {
         this.useMaterialColor = b.useMaterialColor;
         this.tintARGB = b.tintARGB;
         this.alpha = b.alpha;
+        this.uvScrollU = b.uvScrollU;
+        this.uvScrollV = b.uvScrollV;
         this.doubleSidedOverride = b.doubleSidedOverride;
         this.debugTransform = b.debugTransform;
         this.resolver = b.resolver == null ? ObjRenderTypes.DEFAULT_RESOLVER : b.resolver;
@@ -65,6 +69,21 @@ public final class ObjRenderOptions {
         return this.alpha;
     }
 
+    /** UV 滚动偏移 U（加法；默认 0，不改历史采样）。非零时禁用 VBO 路径。 */
+    public float uvScrollU() {
+        return this.uvScrollU;
+    }
+
+    /** UV 滚动偏移 V（加法；默认 0）。 */
+    public float uvScrollV() {
+        return this.uvScrollV;
+    }
+
+    /** 任一轴非零即视为启用 UV 动画。 */
+    public boolean hasUvScroll() {
+        return this.uvScrollU != 0.0F || this.uvScrollV != 0.0F;
+    }
+
     /** {@code null} 表示沿用材质/MOD 设置；非空则强制开/关背面剔除。 */
     @Nullable
     public Boolean doubleSidedOverride() {
@@ -87,6 +106,7 @@ public final class ObjRenderOptions {
                 .useMaterialColor(this.useMaterialColor)
                 .tint(this.tintARGB)
                 .alpha(this.alpha)
+                .uvScroll(this.uvScrollU, this.uvScrollV)
                 .doubleSided(this.doubleSidedOverride)
                 .debugTransform(this.debugTransform)
                 .renderTypeResolver(this.resolver);
@@ -110,6 +130,8 @@ public final class ObjRenderOptions {
         private boolean useMaterialColor = true;
         private int tintARGB = 0xFF_FF_FF_FF;
         private float alpha = 1.0F;
+        private float uvScrollU = 0.0F;
+        private float uvScrollV = 0.0F;
         @Nullable
         private Boolean doubleSidedOverride;
         @Nullable
@@ -135,6 +157,13 @@ public final class ObjRenderOptions {
         /** 只调透明度（RGB 保持白），等价于 {@code tint(ARGB32.color(alpha, 0xFFFFFF))}。 */
         public Builder alpha(float alpha) {
             this.alpha = Math.clamp(alpha, 0.0F, 1.0F);
+            return this;
+        }
+
+        /** 贴图 UV 滚动（流体/能量条等）；默认 (0,0)。 */
+        public Builder uvScroll(float u, float v) {
+            this.uvScrollU = u;
+            this.uvScrollV = v;
             return this;
         }
 

@@ -75,6 +75,14 @@ public interface ObjMeshManager {
     void registerAnimation(ResourceLocation animationJson);
 
     /**
+     * 登记一份已在内存中的动画资源（代码构建，不必有对应 JSON 文件）。
+     * 之后 {@link #animation(ResourceLocation)} 与 {@link net.objmeshlib.api.ObjInstance}
+     * 的 animationLocation 都能命中它；资源重载后仍保留。
+     * 传 {@code null} 删除该 id 的运行时登记。
+     */
+    void putAnimation(ResourceLocation id, @Nullable AnimationResource resource);
+
+    /**
      * 注册一个动画并指明提供骨架的配对几何。
      *
      * <p>GeckoLib / Bedrock 的 {@code *.animation.json} 只写关键帧，骨骼在 {@code .geo.json}

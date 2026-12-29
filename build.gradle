@@ -108,3 +108,17 @@ jar {
         ])
     }
 }
+
+// 只打包安装文件和接入文档，工作目录和本地测试数据不进入发布件。
+tasks.register('releaseZip', Zip) {
+    destinationDirectory = layout.buildDirectory.dir('libs')
+    archiveFileName = "objmeshlib-${project.version}.zip"
+    from(tasks.named('jar'))
+    from(tasks.named('sourcesJar'))
+    from(tasks.named('javadocJar'))
+    from('README.md', 'INSTALL.txt')
+    from('docs') {
+        into 'docs'
+        include '接入教程.md', 'assets/logo-256.png'
+    }
+}

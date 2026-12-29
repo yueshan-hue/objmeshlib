@@ -4,15 +4,18 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.objmeshlib.api.ObjParseException;
 import net.objmeshlib.api.anim.AnimationClip;
+import net.objmeshlib.api.anim.AnimationEvent;
 import net.objmeshlib.api.anim.AnimationResource;
 import net.objmeshlib.api.anim.BoneTrack;
 import net.objmeshlib.api.anim.Skeleton;
 import net.objmeshlib.api.math.ObjMath;
+import net.objmeshlib.internal.bb.ModelSpace;
 import net.objmeshlib.internal.util.ObjLog;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Quaternionf;
@@ -79,6 +82,7 @@ import org.jetbrains.annotations.ApiStatus;
 public final class AnimationJsonLoader {
     public static final int SUPPORTED_FORMAT_VERSION = 1;
 
+    @Nullable
     private final ResourceManager resources;
 
     public AnimationJsonLoader(ResourceManager resources) {
@@ -126,7 +130,11 @@ public final class AnimationJsonLoader {
         if (clips.isEmpty()) {
             ObjLog.debug("动画资源 {} 只有骨架、没有 animations", location);
         }
-        return new AnimationResource(location, skeleton, clips);
+        AnimationResource resource = new AnimationResource(location, skeleton, clips);
+        // 自带骨架的自定义 JSON：此时不知道会被哪个模型播放，先记下「仍是文件单位」，
+        // 实例绑定到记录了模型空间的骨架（原版 json / geo）时再换算。
+        ModelSpace.markFileUnitCustom(resource);
+        return resource;
     }
 
     // ------------------------------------------------------------------
@@ -259,6 +267,11 @@ public final class AnimationJsonLoader {
     // ------------------------------------------------------------------
 
     private AnimationClip readClip(String name, JsonObject json, Skeleton skeleton, boolean radians, ResourceLocation location) {
+        return readClip(name, json, skeleton, radians, location, null);
+    }
+
+    private AnimationClip readClip(String name, JsonObject json, Skeleton skeleton, boolean radians, ResourceLocation location,
+                                   @Nullable ModelSpace.Space space) {
         float fps = Math.max(1.0F, floatOr(json, "fps", 20.0F));
         float length;
         if (json.has("length")) {
@@ -290,6 +303,7 @@ public final class AnimationJsonLoader {
                 BoneTrack.VectorKey[] position = vectorKeys(boneJson.get("position"), defaultInterp, fps, location);
                 BoneTrack.RotationKey[] rotation = rotationKeys(boneJson.get("rotation"), defaultInterp, fps, radians, location);
                 BoneTrack.VectorKey[] scale = vectorKeys(boneJson.get("scale"), defaultInterp, fps, location);
+                BoneTrack.VisibilityKey[] visibility = visibilityKeys(boneJson.get("visibility"), defaultInterp, fps, location);
                 for (BoneTrack.VectorKey key : position) {
                     maxKey = Math.max(maxKey, key.time());
                 }
@@ -299,16 +313,37 @@ public final class AnimationJsonLoader {
                 for (BoneTrack.VectorKey key : scale) {
                     maxKey = Math.max(maxKey, key.time());
                 }
-                if (position.length == 0 && rotation.length == 0 && scale.length == 0) {
+                for (BoneTrack.VisibilityKey key : visibility) {
+                    maxKey = Math.max(maxKey, key.time());
+                }
+                if (position.length == 0 && rotation.length == 0 && scale.length == 0 && visibility.length == 0) {
                     continue;
                 }
-                tracks.add(new BoneTrack(entry.getKey(), position, rotation, scale));
+                BoneTrack track = new BoneTrack(entry.getKey(), position, rotation, scale, visibility, ObjMath.ORDER_XYZ);
+                // 目标骨架记录了模型空间（原版 json 顶点已乘 scale、可能翻 Z）时，position 关键帧同步换算。
+                if (space != null && !space.identityDelta()) {
+                    track = ModelSpace.convertTrack(track, space);
+                }
+                tracks.add(track);
             }
         }
         if (length <= 0.0F) {
             length = maxKey > 0.0F ? maxKey : 1.0F / fps;
         }
-        return new AnimationClip(name, length, loop, speed, tracks);
+        List<AnimationEvent> events = new ArrayList<>();
+        try {
+            AnimationEventParser.readCustomClipEvents(json, events);
+            AnimationEventParser.sort(events);
+        } catch (Exception ex) {
+            ObjLog.warn("动画 {}/{} 的 events 解析失败，已跳过：{}", location, name, ex.toString());
+            events = List.of();
+        }
+        float eventMax = 0.0F;
+        for (AnimationEvent event : events) {
+            eventMax = Math.max(eventMax, event.time());
+        }
+        float safeLength = Math.max(length, eventMax);
+        return new AnimationClip(name, safeLength, loop, speed, tracks, events);
     }
 
     private BoneTrack.VectorKey[] vectorKeys(@Nullable JsonElement track, String defaultInterp, float fps, ResourceLocation location) {
@@ -328,6 +363,117 @@ public final class AnimationJsonLoader {
         return out.toArray(new BoneTrack.VectorKey[0]);
     }
 
+
+    /**
+     * Part visibility track. First component / scalar / boolean; &gt; 0.5 or true means visible.
+     * Supports custom {@code keys}/{@code frames} and Bedrock-style time-keyed maps. Default STEP.
+     */
+    private BoneTrack.VisibilityKey[] visibilityKeys(
+            @Nullable JsonElement track, String defaultInterp, float fps, ResourceLocation location) {
+        List<BoneTrack.VisibilityKey> out = new ArrayList<>();
+        if (track == null || track.isJsonNull()) {
+            return out.toArray(new BoneTrack.VisibilityKey[0]);
+        }
+        if (track.isJsonPrimitive() || track.isJsonArray()) {
+            Boolean vis = parseVisibilityValue(track);
+            if (vis != null) {
+                out.add(new BoneTrack.VisibilityKey(0.0F, vis, BoneTrack.Interpolation.STEP));
+            }
+            return out.toArray(new BoneTrack.VisibilityKey[0]);
+        }
+        if (!track.isJsonObject()) {
+            return out.toArray(new BoneTrack.VisibilityKey[0]);
+        }
+        JsonObject trackObj = track.getAsJsonObject();
+        String trackInterp = strOr(trackObj, "interpolation", defaultInterp);
+        List<JsonElement> keys = keyList(trackObj, location);
+        if (keys.isEmpty()) {
+            for (Map.Entry<String, JsonElement> entry : trackObj.entrySet()) {
+                if ("interpolation".equals(entry.getKey())) {
+                    continue;
+                }
+                float time;
+                try {
+                    time = Float.parseFloat(entry.getKey());
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                Boolean vis = parseVisibilityValue(entry.getValue());
+                if (vis == null) {
+                    continue;
+                }
+                BoneTrack.Interpolation interp = BoneTrack.Interpolation.parse(trackInterp);
+                if (interp != BoneTrack.Interpolation.LINEAR) {
+                    interp = BoneTrack.Interpolation.STEP;
+                }
+                out.add(new BoneTrack.VisibilityKey(time, vis, interp));
+            }
+        } else {
+            for (JsonElement element : keys) {
+                ParsedKey parsed = parseKey(element, trackInterp, fps, location);
+                if (parsed == null) {
+                    continue;
+                }
+                boolean visible = parsed.value.x > 0.5F;
+                if (element.isJsonObject()) {
+                    JsonElement rawVal = firstPresent(element.getAsJsonObject(), "value", "vector", "v");
+                    Boolean fromRaw = parseVisibilityValue(rawVal);
+                    if (fromRaw != null) {
+                        visible = fromRaw;
+                    }
+                }
+                BoneTrack.Interpolation interp = BoneTrack.Interpolation.parse(
+                        parsed.interpolation == null ? trackInterp : parsed.interpolation);
+                if (interp != BoneTrack.Interpolation.LINEAR) {
+                    interp = BoneTrack.Interpolation.STEP;
+                }
+                out.add(new BoneTrack.VisibilityKey(parsed.time, visible, interp));
+            }
+        }
+        out.sort((a, b) -> Float.compare(a.time(), b.time()));
+        return out.toArray(new BoneTrack.VisibilityKey[0]);
+    }
+
+    @Nullable
+    private static Boolean parseVisibilityValue(@Nullable JsonElement value) {
+        if (value == null || value.isJsonNull()) {
+            return null;
+        }
+        if (value.isJsonPrimitive()) {
+            JsonPrimitive p = value.getAsJsonPrimitive();
+            if (p.isBoolean()) {
+                return p.getAsBoolean();
+            }
+            if (p.isNumber()) {
+                return p.getAsFloat() > 0.5F;
+            }
+            String s = p.getAsString().trim();
+            if ("true".equalsIgnoreCase(s) || "1".equals(s)) {
+                return true;
+            }
+            if ("false".equalsIgnoreCase(s) || "0".equals(s)) {
+                return false;
+            }
+            try {
+                return Float.parseFloat(s) > 0.5F;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        if (value.isJsonArray()) {
+            JsonArray a = value.getAsJsonArray();
+            if (a.isEmpty()) {
+                return null;
+            }
+            return parseVisibilityValue(a.get(0));
+        }
+        if (value.isJsonObject()) {
+            JsonObject o = value.getAsJsonObject();
+            JsonElement inner = firstPresent(o, "post", "vector", "value", "x", "0");
+            return parseVisibilityValue(inner);
+        }
+        return null;
+    }
     private BoneTrack.RotationKey[] rotationKeys(
             @Nullable JsonElement track,
             String defaultInterp,
@@ -482,7 +628,23 @@ public final class AnimationJsonLoader {
 
     private static int intOr(JsonObject o, String key, int fallback) {
         JsonElement element = o.get(key);
-        return element == null || element.isJsonNull() ? fallback : element.getAsInt();
+        if (element == null || element.isJsonNull()) {
+            return fallback;
+        }
+        try {
+            if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber()) {
+                return element.getAsInt();
+            }
+            String s = element.getAsString().trim();
+            // 接受 "1" / "1.0" / "1.0.0"：取主版本号
+            int dot = s.indexOf('.');
+            if (dot >= 0) {
+                s = s.substring(0, dot);
+            }
+            return Integer.parseInt(s);
+        } catch (RuntimeException ignored) {
+            return fallback;
+        }
     }
 
     private static boolean booleanOr(JsonObject o, String key, boolean fallback) {
@@ -500,4 +662,31 @@ public final class AnimationJsonLoader {
         String s = element.getAsString().trim();
         return s.isEmpty() ? fallback : s;
     }
+    /**
+     * 用调用方提供的骨架解析 animations（忽略 JSON 内 skeleton）。
+     * 供原版 java model 把 elements[] 合成骨骼后挂内嵌剪辑。
+     */
+    public static AnimationResource loadClipsOnto(ResourceLocation location, JsonObject json, Skeleton skeleton) {
+        if (json == null) {
+            throw new ObjParseException("动画对象为 null", location);
+        }
+        if (skeleton == null) {
+            throw new ObjParseException("骨架为 null", location);
+        }
+        AnimationJsonLoader loader = new AnimationJsonLoader(null);
+        boolean radians = "radians".equalsIgnoreCase(strOr(json, "rotation_units", "degrees"));
+        Map<String, AnimationClip> clips = new LinkedHashMap<>();
+        JsonElement animations = json.get("animations");
+        if (animations != null && animations.isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : animations.getAsJsonObject().entrySet()) {
+                if (entry.getValue().isJsonObject()) {
+                    AnimationClip clip = loader.readClip(entry.getKey(), entry.getValue().getAsJsonObject(), skeleton, radians, location,
+                            ModelSpace.recalled(skeleton));
+                    clips.put(clip.name(), clip);
+                }
+            }
+        }
+        return new AnimationResource(location, skeleton, clips);
+    }
+
 }

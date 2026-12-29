@@ -1,7 +1,7 @@
 // ============================================================================
 // AAA acceptance mod —— 验证「外部 mod 只用 net.objmeshlib.api 公共面接入库」，
 // 对应验收 A/B/D/E：aaa:block/foo（OBJ）与 aaa:block/bar（原版 JSON）同库并存。
-// 独立 ModDevGradle 工程：只依赖 libs/ 下的 objmeshlib jar，离线可构建。
+// 独立 ModDevGradle 工程。libs/ 需放置 ObjMeshLib 及实体对照示例使用的 GeckoLib。
 // 构建：gradlew build --offline；跑客户端：gradlew runClient --offline
 // ============================================================================
 plugins {
@@ -34,12 +34,16 @@ neoForge {
             gameDirectory = project.file('run')
             // -PquickWorld=<存档目录名>  直连进世界（下划线代替空格）
             // -PdevShot                  进世界后自动摆方块 + 截帧缓冲 + 打印诊断
+            // -PabTest                   进世界后自动跑实体桥 A/B 取证序列（AbTestProbe）
             if (project.hasProperty('quickWorld')) {
                 programArguments.addAll '--quickPlaySingleplayer',
                         project.property('quickWorld').toString().replace('_', ' ')
             }
             if (project.hasProperty('devShot')) {
                 systemProperty 'aaa.dev.shot', 'true'
+            }
+            if (project.hasProperty('abTest')) {
+                systemProperty 'aaa.dev.ab', 'true'
             }
         }
         // 专用服务端跑法：游戏目录与客户端 run 分开，--nogui 把日志直接打在终端。
@@ -61,6 +65,9 @@ neoForge {
 dependencies {
     // 唯一接入点：编译期 + 运行期都走 libs 里的库 jar，不触碰库源码。
     implementation files("libs/objmeshlib-${project.objmeshlib_version}.jar")
+    // 只对实体桥 A/B 存在意义：拿 GeckoLib 当参照系，本库自身依然不依赖它。
+    // 以 classpath mod 形式被 FML 发现（与上面那份库 jar 同一机制），离线可跑。
+    implementation files("libs/geckolib-${project.geckolib_version}.jar")
 
     compileOnly 'org.jetbrains:annotations:24.1.0'
 }

@@ -5,10 +5,19 @@ import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.server.packs.resources.PreparableReloadListener;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.loading.FMLEnvironment;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.objmeshlib.api.ObjMeshLib;
 import net.objmeshlib.api.ObjMeshManager;
 import net.objmeshlib.internal.MeshManagerImpl;
+import net.objmeshlib.internal.client.preview.ModelPreview;
+import net.objmeshlib.internal.client.preview.PreviewCommands;
+import net.objmeshlib.internal.client.preview.PreviewScreenBinding;
+import net.objmeshlib.internal.client.preview.PreviewWebServer;
 import net.objmeshlib.internal.util.ObjLog;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nullable;
@@ -28,8 +37,11 @@ import org.jetbrains.annotations.Nullable;
  * 而 {@code Minecraft.instance = this} 的赋值更早，因此此刻创建管理器是安全的。
  *
  * <h2>库不做的事</h2>
- * 本装配不注册任何模型 id、不接管任何物品 / 方块渲染、不加命令与 GUI ——
+ * 本装配不注册任何模型 id、不接管任何物品 / 方块渲染、不加玩法 GUI ——
  * 那些全部由使用方在自己的 mod 里调 {@code ObjMeshLib.register} 等入口完成。
+ * 例外 1：开发环境挂 {@code /objpreview} 世界内预览聊天命令（生产包不注册）。
+ * 例外 2：dev 与生产包均挂模型预览操控界面（{@code O} 键游戏内 Screen + 本机回环网页面板），
+ * 仅用于调试已注册模型，不是玩法 GUI；网页服务仅 {@code 127.0.0.1} + 随机令牌，可关闭。
  */
 @ApiStatus.Internal
 public final class ClientBootstrap {
@@ -45,7 +57,27 @@ public final class ClientBootstrap {
         }
         registered = true;
         modBus.addListener(ClientBootstrap::onRegisterReloadListeners);
+        registerPreview(modBus);
         ObjLog.info("客户端监听已挂载：管理器随原版资源重载 解析/烘焙/释放 VBO");
+    }
+
+    /**
+     * 挂载预览渲染、游戏内 Screen 操控界面（{@code O} 键）与本机回环网页控制面板；
+     * {@code /objpreview} 聊天命令只在开发环境注册。
+     * Web 服务首次客户端 tick 才启动，请求队列也在同一 tick 事件里排空。
+     */
+    private static void registerPreview(IEventBus modBus) {
+        modBus.addListener(PreviewScreenBinding::register);
+        NeoForge.EVENT_BUS.addListener(ModelPreview.INSTANCE::onRenderLevel);
+        NeoForge.EVENT_BUS.addListener(PreviewScreenBinding::onTick);
+        NeoForge.EVENT_BUS.addListener(PreviewWebServer.INSTANCE::onTick);
+        if (!FMLEnvironment.production) {
+            NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent event) ->
+                    PreviewCommands.register(event.getDispatcher()));
+            ObjLog.info("开发环境：已挂载 /objpreview、O 键游戏内操控界面与本机网页控制面板（help 看用法）");
+        } else {
+            ObjLog.debug("生产环境：不注册 /objpreview 聊天命令，仅挂 O 键操控界面与本机回环网页控制面板");
+        }
     }
 
     /** 造真管理器；{@code ResourceManager} 每次现场取，换资源包 / 重载都不会拿到陈旧引用。 */

@@ -52,8 +52,7 @@ import org.jetbrains.annotations.ApiStatus;
  * <h2>与 vanilla 的差异</h2>
  * 原版 Java model 的 UV 可以超出 [0,16]（平铺），本解析器不做平铺裁剪，
  * 超出范围时贴图会按 GL 的 REPEAT 或 CLAMP 行为处理（取决于 RenderType）。
- * 元素 {@code rotation.rescale}（22.5°/45° 旋转时的轴向拉伸）暂未实现，
- * 遇到时按普通旋转处理；{@code shade}、{@code cullface} 不影响几何，忽略。
+ * 元素 {@code rotation.rescale}（22.5°/45° 旋转时的轴向拉伸）已由 {@code rescaleOf} 处理；{@code shade}、{@code cullface} 不影响几何，忽略。
  */
 @ApiStatus.Internal
 public final class JavaModelParser {
@@ -92,7 +91,64 @@ public final class JavaModelParser {
     public ObjGeometry parse(ResourceLocation source, JsonObject root, ObjParseOptions options) {
         UvSpace uvSpace = readTextures(root, source);
         List<RawFace> faces = collectFaces(root, uvSpace);
-        return build(source, options, faces, uvSpace);
+        net.objmeshlib.api.anim.Skeleton elementSkeleton = buildElementSkeleton(root, options);
+        net.objmeshlib.api.anim.AnimationResource embedded = readEmbeddedAnimation(source, root, elementSkeleton);
+        return build(source, options, faces, uvSpace, embedded);
+    }
+
+    /**
+     * 原版 .json 动画语义：每个 elements[] 条目是一根合成骨骼。
+     * 有 name 用 name，否则 element_<index>；一律挂到合成 root；
+     * pivot 取 from/to 中心（方块空间，与几何同单位）。
+     */
+    private static net.objmeshlib.api.anim.Skeleton buildElementSkeleton(JsonObject root, ObjParseOptions options) {
+        JsonArray elements = arrayOrNull(root, "elements");
+        net.objmeshlib.api.anim.Skeleton.Builder b = net.objmeshlib.api.anim.Skeleton.builder();
+        b.bone("root", null);
+        if (elements == null) {
+            return b.build();
+        }
+        int idx = 0;
+        for (JsonElement ee : elements) {
+            if (!ee.isJsonObject()) { idx++; continue; }
+            JsonObject elem = ee.getAsJsonObject();
+            String name = text(elem, "name", "element_" + idx);
+            float[] from = floats(elem, "from", 3);
+            float[] to = floats(elem, "to", 3);
+            org.joml.Vector3f pivot = new org.joml.Vector3f();
+            if (from != null && to != null) {
+                pivot.set(
+                    (from[0] + to[0]) * 0.5F,
+                    (from[1] + to[1]) * 0.5F,
+                    (from[2] + to[2]) * 0.5F);
+            }
+            // from/to 是文件单位。build() 会乘 scale、加 offset，并可能翻 Z，pivot 必须同步。
+            ModelSpace.Space space = ModelSpace.Space.of(options);
+            org.joml.Vector3f pivotModel = space.point(pivot.x, pivot.y, pivot.z);
+            b.bone(name, "root", new org.joml.Vector3f(), new org.joml.Vector3f(), new org.joml.Vector3f(1, 1, 1), pivotModel);
+            idx++;
+        }
+        net.objmeshlib.api.anim.Skeleton skeleton = b.build();
+        ModelSpace.remember(skeleton, options);
+        return skeleton;
+    }
+
+    @Nullable
+    private static net.objmeshlib.api.anim.AnimationResource readEmbeddedAnimation(
+            ResourceLocation source, JsonObject root, net.objmeshlib.api.anim.Skeleton skeleton) {
+        JsonElement anim = root.get("objmeshlib:animation");
+        if (anim == null) {
+            anim = root.get("objmeshlib_animation");
+        }
+        if (anim == null || !anim.isJsonObject()) {
+            // 无内嵌剪辑时仍挂「只含元素骨架」的资源，供独立注册的自定义动画 JSON
+            // 按元素名嫁接；hasAnimation() 因 clips 为空仍为 false（与 geo 一致）。
+            return skeleton == null ? null
+                    : new net.objmeshlib.api.anim.AnimationResource(source, skeleton, java.util.Map.of());
+        }
+        ResourceLocation animId = ResourceLocation.fromNamespaceAndPath(
+                source.getNamespace(), source.getPath() + "/objmeshlib_animation");
+        return net.objmeshlib.internal.anim.AnimationJsonLoader.loadClipsOnto(animId, anim.getAsJsonObject(), skeleton);
     }
 
     // ------------------------------------------------------------------
@@ -319,7 +375,7 @@ public final class JavaModelParser {
                     xyz[i * 3 + 1] = dst[1];
                     xyz[i * 3 + 2] = dst[2];
                 }
-                faces.add(new RawFace(xyz, uvs, 4, texIdx, false, name, null));
+                faces.add(new RawFace(xyz, uvs, 4, texIdx, false, name, name));
             }
         }
         return faces;

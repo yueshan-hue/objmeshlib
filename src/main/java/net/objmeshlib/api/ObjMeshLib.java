@@ -1,6 +1,7 @@
 package net.objmeshlib.api;
 
 import net.minecraft.resources.ResourceLocation;
+import net.objmeshlib.api.anim.AnimationResource;
 import net.objmeshlib.api.debug.DebugConfigStore;
 import net.objmeshlib.api.load.IModelParser;
 import net.objmeshlib.api.load.IModelProvider;
@@ -128,6 +129,21 @@ public final class ObjMeshLib {
                 m.registerAnimation(id, modelId);
             } else {
                 PENDING.add(() -> meshes().registerAnimation(id, modelId));
+            }
+        });
+    }
+
+    /**
+     * 登记一份代码构建的动画资源（无对应 JSON 文件亦可）。
+     * 资源重载后仍保留；传 {@code null} 删除。
+     */
+    public static void putAnimation(ResourceLocation id, @Nullable AnimationResource resource) {
+        forward(m -> m.putAnimation(id, resource), () -> {
+            ObjMeshManager m = installed;
+            if (m != null) {
+                m.putAnimation(id, resource);
+            } else {
+                PENDING.add(() -> meshes().putAnimation(id, resource));
             }
         });
     }
