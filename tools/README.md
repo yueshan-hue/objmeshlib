@@ -7,6 +7,7 @@
 ```
 tools/
 ├── objtools.ps1        人类入口：parse / audit / pair / selftest / mcp / prepare
+├── place-check.ps1     放置落盘探针（复用 prepare 的 classpath，只换主类）
 ├── mcp-server.cmd      MCP 客户端真正要指的那个启动器
 ├── mcp-smoke.ps1       端到端冒烟（22 条断言），改工具后先跑它
 ├── src/net/objmeshlib/tools/
@@ -18,7 +19,7 @@ tools/
 │   ├── Audit.java          目录批扫 + 规则汇总
 │   ├── Report.java         结论的唯一容器：facts / findings / rows
 │   ├── Kinds.java          后缀与内容嗅探
-│   ├── SelfTest.java       67 条回归用例
+│   ├── SelfTest.java       126 条回归用例（含放置落盘探针 59 条）
 │   ├── Json.java           JSON 读写唯一出入口（NaN 合法化、不转义 HTML）
 │   ├── McpServer.java      协议门面（stdio JSON-RPC 2.0）
 │   └── McpTools.java       工具目录 —— 只搬事实，一条判据都不写
@@ -153,7 +154,7 @@ error 吃掉；`isError` 留给「输入本身不成立、给不出结论」那�
 | `sample_animation` | `model`, `animation` | 逐时刻定格：骨骼姿态、**渲染器真正乘到顶点上的矩阵平移** `model_trans`、逐帧世界包围盒，外加跳变/循环首末缝/常量轨道/NaN 判据。判「动画到底有没有生效」就是这一步 |
 | `verify_pack` | `root` 或 `files` | 批量校核 + 按规则汇总，逐项给 `problems[]`（默认只列有问题的项，`detail:"full"` 全列） |
 | `compare_assets` | `left`, `right` | A/B 走同一条链路，只回 `changed` 差异键 + 两侧 findings。给 `animation` 时切到采样对比 |
-| `run_selftest` | — | 跑工具自带的 67 条回归。**怀疑工具本身坏了先调它** |
+| `run_selftest` | — | 跑工具自带的 126 条回归（解析 / 采样 / 放置落盘）。**怀疑工具本身坏了先调它** |
 
 可选参数在 schema 里都有中文说明；`flip_v` 这类键同时接受下划线与短横线两种写法。
 
@@ -224,9 +225,23 @@ error 吃掉；`isError` 留给「输入本身不成立、给不出结论」那�
 ## 自检
 
 ```powershell
-tools\objtools.ps1 selftest      # 67 条：夹具生成 → 解析 → 采样 → 断言
+tools\objtools.ps1 selftest      # 126 条：夹具生成 → 解析 → 采样 → 断言 → 放置落盘
+tools\place-check.ps1           # 只跑放置落盘那 59 条（模式 / 归组 / 平移 / 依赖）
 tools\mcp-smoke.ps1              # 起一次真实 MCP 会话，22 条断言
 ```
+
+### 放置探针为什么单独一个 runner
+
+`/objpreview place` 的副本记录（`<存档>/data/objmeshlib/<维度>/<id>/placement.json`）要在真机里
+「退出世界再进来」才能验，太慢。`src/net/objmeshlib/internal/client/preview/PlacementStoreChecks.java`
+直接坐在被测包里（因此够得着包内可见的 `PlacementStore` / `Entry`，而不是在工具里另抄一份吸附规则），
+用临时目录当存档跑往返。`place-check.ps1` 先调 `objtools.ps1 prepare` 把那份拼好的 classpath 借过来，
+只把主类换成探针，结果写 `out/last-placement-check.log`，尾行 `[place] failed=0 result=ok` 才算过。
+
+覆盖的是判据而不是外观：`snap` 的 x/z 落格心、y 落格底与负坐标；`block` 副本整组平移后重新贴格心、
+不足半格吸回原格，`free` 副本原样走；组只是 settings 里的标签（维度目录下副本数不变）、限长 48、去控制字符、
+比较不分大小写；旧记录缺 `placeMode` / `group` 读成 free 散件；依赖文件跟着副本走且落盘路径不含绝对路径；
+越界坐标与逃逸路径直接抛，不留一条 `read()` 会默默跳过的记录。
 
 `mcp-smoke.ps1` 覆盖的是「协议层 + 判据层一起通」：首字节必须是 `{`、`tools/list` 有 8 个工具且都带
 object schema、`sample_animation` 的帧里必须存在非零 `model_trans`（这就是当年 `m03/m13/m23` 字段

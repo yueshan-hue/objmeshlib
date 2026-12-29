@@ -1,6 +1,5 @@
 package net.objmeshlib.internal.client.preview;
 
-import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -74,9 +73,11 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalDouble;
 
 /**
@@ -99,13 +100,13 @@ import java.util.OptionalDouble;
  * 需要验证 VBO 通路时用 {@code /objpreview gpu on} 打开。
  *
  * <h2>状态持久化</h2>
- * 全部可调项写进 {@code <游戏根目录>/config/objmeshlib_preview.json}，
- * 重开游戏后仍然是上次那套开关与那个文件；候选列表只记目录，重扫即可。
+ * 预览配置按模型保存，已放置的副本由 {@link WorldPlacements} 按世界和维度管理。
  */
 @OnlyIn(Dist.CLIENT)
 public final class ModelPreview {
     /** 单例：预览是一个进程级调试工具，不需要多份状态。 */
     public static final ModelPreview INSTANCE = new ModelPreview();
+    static final WorldPlacements PLACEMENTS = new WorldPlacements();
 
     private static final String STATE_FILE = "objmeshlib_preview.json";
     private static final String ALIAS_NAMESPACE = ObjMeshLib.MOD_ID;
@@ -117,6 +118,16 @@ public final class ModelPreview {
     private final ArrayDeque<Runnable> deferred = new ArrayDeque<>();
     private final List<Path> queue = new ArrayList<>();
     private final Vector3f alignOffset = new Vector3f();
+    private JsonObject profiles = new JsonObject();
+    private final LinkedHashSet<Path> dependencies = new LinkedHashSet<>();
+    @Nullable private String anchorScope;
+    @Nullable private String currentScope;
+    @Nullable private String placementId;
+    @Nullable private Path dependenciesOwner;
+    @Nullable private Vec3 lastDrawnAnchor;
+    private String placeMode = PlacementStore.MODE_FREE;
+    /** 后续 place 的默认归组名；空串＝散件（多方块结构靠它拼一组）。 */
+    private String placeGroup = "";
 
     private boolean stateRead;
     private boolean visible;
@@ -207,6 +218,8 @@ public final class ModelPreview {
         if (ext.endsWith(".json") && !ext.endsWith(".geo.json") && !looksLikeModelJson(file)) {
             return fail("该 .json 不是 java model（缺少 elements 数组）：" + file.getFileName());
         }
+        ensureStateRead();
+        selectProfile(profileKey(file, null));
         this.currentFile = file;
         this.queueIndex = this.queue.indexOf(file);
         this.visible = true;
@@ -218,6 +231,8 @@ public final class ModelPreview {
 
     /** 显示资源包里的网格（OBJ 或 bbmodel 都行，走正常声明 + 重载链路）。 */
     public String showResource(ResourceLocation id) {
+        ensureStateRead();
+        selectProfile(profileKey(null, id));
         this.currentFile = null;
         this.queueIndex = -1;
         this.shown = id;
@@ -244,6 +259,7 @@ public final class ModelPreview {
 
     /** 扫描目录，把 OBJ、bbmodel、geo.json 和原版模型 JSON 收进候选列表。 */
     public String scan(Path dir) {
+        ensureStateRead();
         dir = dir.toAbsolutePath().normalize();
         if (!Files.isDirectory(dir)) {
             return fail("目录不存在：" + dir);
@@ -323,6 +339,7 @@ public final class ModelPreview {
 
     /** 把锚点固定在脚下前方。 */
     public String anchorAtPlayer(Entity entity) {
+        this.anchorScope = PLACEMENTS.scope();
         Vec3 look = entity.getLookAngle();
         this.anchorX = entity.getX() + look.x * this.distance;
         this.anchorY = entity.getY() + 0.6 + look.y * this.distance;
@@ -335,6 +352,7 @@ public final class ModelPreview {
 
     /** 把锚点钉在世界坐标上。 */
     public String anchorAt(double x, double y, double z) {
+        this.anchorScope = PLACEMENTS.scope();
         this.anchorX = x;
         this.anchorY = y;
         this.anchorZ = z;
@@ -716,6 +734,13 @@ public final class ModelPreview {
                 .append(" · 包围盒 ").append(toggle(this.showBox))
                 .append(" · 自转 ").append(this.spin ? round(this.spinSpeed, 1) + "°/s" : "关");
         sb.append('\n');
+        sb.append("放置：模式 ").append(this.placeMode);
+        sb.append(this.placeGroup.isEmpty() ? "" : " · 归组 " + this.placeGroup);
+        sb.append(" · ").append(PLACEMENTS.description());
+        if (this.hasAnchor && !anchorUsable()) {
+            sb.append(" · 已存锚点属于别的世界，本世界不启用");
+        }
+        sb.append('\n');
         sb.append("动画：").append(toggle(this.animate));
         if (this.player != null) {
             sb.append(" · 当前 ").append(this.player.currentClipName())
@@ -766,7 +791,13 @@ public final class ModelPreview {
      * 字段与 {@link #save()} / {@link #info()} 同源，面板不另立口径。
      */
     public JsonObject stateJson() {
+        ensureStateRead();
         JsonObject o = new JsonObject();
+        o.add("placements", PLACEMENTS.list());
+        o.addProperty("placementScope", PLACEMENTS.description());
+        o.addProperty("placeMode", this.placeMode);
+        o.addProperty("placeGroup", this.placeGroup);
+        o.addProperty("anchorUsable", anchorUsable());
         o.addProperty("visible", this.visible);
         o.addProperty("follow", this.follow);
         o.addProperty("showBox", this.showBox);
@@ -897,6 +928,11 @@ public final class ModelPreview {
     public void onRenderLevel(RenderLevelStageEvent event) {
         try {
             renderStage(event);
+            // 放置副本与面板开关无关：进世界就要看到它们，所以放在 renderStage 的
+            // visible 早退之外；sync 也顺带完成「世界 / 维度变了就重载记录」的换世接管。
+            if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
+                PLACEMENTS.render(Minecraft.getInstance(), event);
+            }
         } catch (RuntimeException e) {
             // 预览只是个调试工具，绝不该把游戏带崩：首次打完整栈并自动隐藏，
             // 避免逐帧刷异常；用 /objpreview on 可以重新叫出来。
@@ -1551,7 +1587,7 @@ public final class ModelPreview {
     };
 
     private Vec3 currentAnchor(Entity player) {
-        if (this.follow || !this.hasAnchor) {
+        if (this.follow || !anchorUsable()) {
             Vec3 look = player.getLookAngle();
             return new Vec3(
                     player.getX() + look.x * this.distance,
@@ -1623,15 +1659,18 @@ public final class ModelPreview {
     }
 
     private ObjGeometry parseFile(Path file) throws IOException {
-        ResourceLocation id = devId(file);
+        this.dependencies.clear();
+        this.dependenciesOwner = file;
+        ResourceLocation id = this.placementId == null ? devId(file)
+                : ResourceLocation.fromNamespaceAndPath(ALIAS_NAMESPACE, "placed/" + this.placementId + "/" + devId(file).getPath());
         String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
         BbTextureStore store = manager().bbTextures();
         ObjParseOptions opts = parseOptionsFor(name);
         if (name.endsWith(".obj")) {
-            return LooseObjLoader.parse(file, id, opts, store);
+            return LooseObjLoader.parse(file, id, opts, store, this.dependencies::add);
         }
         // 注册同目录的 PNG 贴图（如果有）
-        ResourceLocation texId = findAndRegisterTexture(file, store);
+        ResourceLocation texId = name.endsWith(".bbmodel") ? null : findAndRegisterTexture(file, store);
 
         if (name.endsWith(".bbmodel")) {
             try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
@@ -1673,7 +1712,7 @@ public final class ModelPreview {
 
     /** 查找模型文件同目录的 PNG 贴图并注册。 */
     @Nullable
-    private static ResourceLocation findAndRegisterTexture(Path modelFile, BbTextureStore store) {
+    private ResourceLocation findAndRegisterTexture(Path modelFile, BbTextureStore store) {
         Path dir = modelFile.getParent();
         if (dir == null) return null;
         String base = modelFile.getFileName().toString();
@@ -1688,6 +1727,7 @@ public final class ModelPreview {
         for (String c : candidates) {
             Path png = dir.resolve(c);
             if (Files.isRegularFile(png)) {
+                this.dependencies.add(png);
                 return store.registerExternal(png);
             }
         }
@@ -1696,6 +1736,7 @@ public final class ModelPreview {
             for (Path p : stream.toList()) {
                 String fn = p.getFileName().toString().toLowerCase(Locale.ROOT);
                 if (fn.endsWith(".png") && !fn.equals("preview.png") && !fn.equals(base + ".png")) {
+                    this.dependencies.add(p);
                     return store.registerExternal(p);
                 }
             }
@@ -1769,6 +1810,244 @@ public final class ModelPreview {
     }
 
     // ------------------------------------------------------------------
+    // 世界放置（副本落盘，记录由 {@link WorldPlacements} 按世界 / 维度接管）
+    // ------------------------------------------------------------------
+
+    /**
+     * 按当前（或指定）模式把模型放一份到世界里。
+     *
+     * @param mode     {@code free} / {@code block}；{@code null} 沿用上一次的设置
+     * @param position 指定锚点；{@code null} 用当前锚点（跟随模式下就是视线前方）
+     */
+    public String place(@Nullable String mode, @Nullable Vec3 position) {
+        ensureStateRead();
+        if (mode != null) {
+            String error = applyPlaceMode(mode);
+            if (error != null) {
+                return error;
+            }
+        }
+        return PLACEMENTS.place(this, position);
+    }
+
+    /** 当前维度的放置副本清单。 */
+    public String placements() {
+        return PLACEMENTS.summary();
+    }
+
+    /** 按编号移除一份副本（磁盘记录改名保留，不递归删存档目录）。 */
+    public String unplace(String id) {
+        return PLACEMENTS.remove(id);
+    }
+
+    /** 改放置模式；返回 {@code null} 表示成功。 */
+    @Nullable
+    private String applyPlaceMode(String mode) {
+        String value = mode.toLowerCase(Locale.ROOT);
+        if (value.equals(PlacementStore.MODE_FREE) || value.equals(PlacementStore.MODE_BLOCK)) {
+            this.placeMode = value;
+            save();
+            return null;
+        }
+        return "!放置模式只有 free（世界坐标）/ block（吸附方块格），收到 " + mode;
+    }
+
+    /** 放置模式说明，给命令与面板回显用。 */
+    public String placeMode() {
+        return this.placeMode;
+    }
+
+    /**
+     * 设后续 {@code place} 的默认归组名（多方块结构用）；{@code clear}／空名退回散件。
+     * 只影响新放的副本，要改已放的用 {@link #retag}。
+     */
+    public String setPlaceGroup(String name) {
+        ensureStateRead();
+        this.placeGroup = name == null || name.isEmpty() || name.equalsIgnoreCase("clear")
+                ? "" : PlacementStore.sanitizeGroup(name);
+        save();
+        return this.placeGroup.isEmpty() ? "已取消自动归组，后续 place 存为散件" : "后续放置归入组：" + this.placeGroup;
+    }
+
+    /** 当前默认归组名。 */
+    public String placeGroup() {
+        return this.placeGroup;
+    }
+
+    /** 当前维度的分组清单；{@code name} 为空时只列各组件数。 */
+    public String groups(@Nullable String name) {
+        return PLACEMENTS.groups(name);
+    }
+
+    /** 整组平移（块吸附的副本平移后重新贴格心）。 */
+    public String moveGroup(String name, Vec3 delta) {
+        return PLACEMENTS.moveGroup(name, delta);
+    }
+
+    /** 把一份已放的副本改归到某组。 */
+    public String retag(String id, @Nullable String name) {
+        return PLACEMENTS.retag(id, name);
+    }
+
+    /** 整组移除（磁盘记录改名保留）。 */
+    public String removeGroup(String name) {
+        return PLACEMENTS.removeGroup(name);
+    }
+
+    /** 换世界 / 换维度时告知当前作用域（只影响锚点复活判断，不动副本）。 */
+    void enterScope(@Nullable String scope) {
+        if (Objects.equals(this.currentScope, scope)) {
+            return;
+        }
+        this.currentScope = scope;
+        this.lastDrawnAnchor = null;
+    }
+
+    /**
+     * 锚点是不是属于眼下这个世界。旧状态文件没写 {@code anchorScope} 时当作可用，
+     * 否则升级一次就把人辛苦钉好的锚点吞掉；但一旦写了作用域又不匹配，
+     * 宁可不画也不能把模型钉到另一个世界的坐标上。
+     */
+    private boolean anchorUsable() {
+        return this.hasAnchor && (this.anchorScope == null || Objects.equals(this.anchorScope, this.currentScope));
+    }
+
+    /** 供 {@link WorldPlacements} 调用：算锚点、按模式吸附、连依赖文件交给 store 落盘。 */
+    PlacementStore.Entry placeIn(PlacementStore store, Entity player, @Nullable Vec3 position) throws IOException {
+        ensureStateRead();
+        if (this.currentFile == null && this.shown == null) {
+            throw new IOException("还没有可放置的模型：先 show 或 mesh");
+        }
+        Vec3 anchor = position != null ? position : currentAnchor(player);
+        if (PlacementStore.MODE_BLOCK.equals(this.placeMode)) {
+            anchor = PlacementStore.snap(anchor);
+        }
+        JsonObject snapshot = settings();
+        snapshot.addProperty("placeMode", this.placeMode);
+        snapshot.addProperty("box", this.showBox);
+        if (!this.placeGroup.isEmpty()) {
+            snapshot.addProperty("group", this.placeGroup);
+        }
+        return store.add(anchor, snapshot, this.currentFile, this.shown, dependenciesForCurrent());
+    }
+
+    /** 依赖清单必须来自当前文件的解析结果，对不上就先解析一次只为收集依赖。 */
+    private List<Path> dependenciesForCurrent() throws IOException {
+        if (this.currentFile == null) {
+            return List.of();
+        }
+        if (!Objects.equals(this.dependenciesOwner, this.currentFile)) {
+            parseFile(this.currentFile);
+        }
+        return List.copyOf(this.dependencies);
+    }
+
+    /** 由磁盘副本建一个只用于绘制的预览实例（不读写全局状态文件）。 */
+    static ModelPreview placed(PlacementStore.Entry entry) {
+        ModelPreview preview = new ModelPreview();
+        preview.stateRead = true;
+        preview.visible = true;
+        // 副本只要「一定画得出来」：常驻 VBO 路径出问题整块空白还不好归因，这里强制 CPU 提交
+        preview.gpu = false;
+        preview.placementId = entry.id();
+        preview.placeMode = entry.mode();
+        try {
+            preview.readSettings(entry.settings());
+        } catch (RuntimeException e) {
+            ObjLog.warn("放置副本 {} 参数损坏，改用默认：{}", entry.id(), e.toString());
+            preview.readSettings(new JsonObject());
+        }
+        preview.showBox = bool(entry.settings(), "box", false);
+        if (entry.model() != null) {
+            preview.currentFile = entry.model();
+        } else {
+            preview.shown = entry.resource();
+            if (preview.shown != null) {
+                ObjMeshLib.meshes().register(preview.shown);
+            }
+        }
+        preview.dirty = true;
+        return preview;
+    }
+
+    /** 渲染线程：把副本画在给定世界坐标（相机取自 {@link RenderLevelStageEvent}）。 */
+    void drawPlacement(RenderLevelStageEvent event, MultiBufferSource.BufferSource buffers, Vec3 anchor)
+            throws IOException {
+        if (this.dirty) {
+            loadPlacement();
+        }
+        ObjGeometry geometry = this.geometry;
+        if (geometry == null || geometry.groups().isEmpty()) {
+            // 资源包通路的几何要等下一次重载才有，标脏让下一帧再试一次
+            if (this.currentFile == null) {
+                this.dirty = true;
+            }
+            return;
+        }
+        long now = System.nanoTime();
+        float delta = this.lastFrameNano == 0L ? 0.0F : (now - this.lastFrameNano) / 1.0E9F;
+        this.lastFrameNano = now;
+        if (this.spin) {
+            this.spinAngle = (this.spinAngle + this.spinSpeed * delta) % 360.0F;
+        }
+        Vec3 cam = event.getCamera().getPosition();
+        PoseStack poseStack = event.getPoseStack();
+        poseStack.pushPose();
+        poseStack.translate(anchor.x - cam.x, anchor.y - cam.y, anchor.z - cam.z);
+        if (this.spinAngle != 0.0F) {
+            this.spinQuaternion.rotationAxis(this.spinAngle * ObjMath.DEG_TO_RAD, 0.0F, 1.0F, 0.0F);
+            poseStack.mulPose(this.spinQuaternion);
+        }
+        this.transform.apply(poseStack);
+        applyAlign(geometry.bounds(), poseStack);
+        SkeletonPose pose = updateAnimation(geometry, delta);
+        ObjMeshLib.renderer().render(geometry, pose, poseStack, buffers,
+                ObjMeshRenderer.FULL_BRIGHT_LIGHT, OverlayTexture.NO_OVERLAY,
+                ObjRenderOptions.builder().gpuBuffers(false).useMaterialColor(true).build());
+        if (this.showBox) {
+            ObjBounds b = geometry.bounds();
+            LevelRenderer.renderLineBox(poseStack, buffers.getBuffer(RenderType.lines()),
+                    new AABB(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ()),
+                    1.0F, 0.65F, 0.15F, 1.0F);
+        }
+        poseStack.popPose();
+    }
+
+    /** 渲染线程：解析副本自带的模型文件并直接注入（本层就在 GL 上，不用排 deferred）。 */
+    private void loadPlacement() throws IOException {
+        this.dirty = false;
+        resetPlayer();
+        if (this.currentFile != null) {
+            ObjGeometry parsed = parseFile(this.currentFile);
+            if (parsed.groups().isEmpty()) {
+                throw new IOException("模型没有可绘制的面");
+            }
+            this.shown = parsed.source();
+            this.geometry = parsed;
+            MeshManagerImpl manager = manager();
+            manager.putLoose(parsed);
+            this.installedPreview = parsed.source();
+            manager.refreshEmbeddedTextures();
+            return;
+        }
+        this.geometry = this.shown == null ? null : ObjMeshLib.meshes().geometry(this.shown);
+    }
+
+    /** 离开世界 / 移除副本：撤掉外注网格（显存由管理器跨线程回收）。 */
+    void releasePlacement() {
+        try {
+            // 只拆自己外注的那份。shown 可能是使用方正常注册的资源网格，清它会连累真实通路。
+            if (this.installedPreview != null) {
+                manager().removeLoose(this.installedPreview);
+            }
+        } catch (RuntimeException e) {
+            ObjLog.warn("释放放置副本 {} 失败：{}", this.placementId, e.toString());
+        }
+        this.geometry = null;
+        resetPlayer();
+    }
+
+    // ------------------------------------------------------------------
     // 状态落盘
     // ------------------------------------------------------------------
 
@@ -1776,7 +2055,65 @@ public final class ModelPreview {
         return Bootstrap.configDir().resolve(STATE_FILE);
     }
 
-    private void ensureStateRead() {
+    private static String profileKey(@Nullable Path file, @Nullable ResourceLocation id) {
+        if (file == null) return id == null ? "" : "resource:" + id;
+        String path = file.toAbsolutePath().normalize().toString();
+        return "file:" + (File.separatorChar == '\\' ? path.toLowerCase(Locale.ROOT) : path);
+    }
+
+    private void selectProfile(String key) {
+        this.lastDrawnAnchor = null;
+        if (key.equals(profileKey(this.currentFile, this.shown))) return;
+        this.snapCountdown = -1;
+        this.sweepTimes.clear();
+        this.spinAngle = 0;
+        JsonElement entry = this.profiles.get(key);
+        try {
+            readSettings(entry != null && entry.isJsonObject() ? entry.getAsJsonObject() : new JsonObject());
+        } catch (RuntimeException e) {
+            ObjLog.warn("忽略损坏的模型参数 {}：{}", key, e.toString());
+            readSettings(new JsonObject());
+        }
+    }
+
+    private void readSettings(JsonObject o) {
+        this.spin = bool(o, "spin", false);
+        this.spinSpeed = num(o, "spinSpeed", 45.0F);
+        this.distance = num(o, "distance", DEFAULT_DISTANCE);
+        this.alignMode = str(o, "align", "center");
+        this.parseScale = num(o, "parseScale", 1.0F / 16.0F);
+        this.objParseScale = num(o, "objParseScale", 1.0F);
+        this.mirrorZ = bool(o, "mirrorZ", true);
+        this.flipV = bool(o, "flipV", true);
+        this.doubleSided = bool(o, "doubleSided", true);
+        this.animate = bool(o, "animate", true);
+        this.animSpeed = num(o, "animSpeed", 1.0F);
+        this.animTime = num(o, "animTime", Float.NaN);
+        this.clipName = str(o, "clipName", null);
+        this.transform.fromJson(o.has("transform") && o.get("transform").isJsonObject()
+                ? o.getAsJsonObject("transform") : null);
+    }
+
+    private JsonObject settings() {
+        JsonObject o = new JsonObject();
+        o.addProperty("spin", this.spin);
+        o.addProperty("spinSpeed", this.spinSpeed);
+        o.addProperty("distance", this.distance);
+        o.addProperty("align", this.alignMode);
+        o.addProperty("parseScale", this.parseScale);
+        o.addProperty("objParseScale", this.objParseScale);
+        o.addProperty("mirrorZ", this.mirrorZ);
+        o.addProperty("flipV", this.flipV);
+        o.addProperty("doubleSided", this.doubleSided);
+        o.addProperty("animate", this.animate);
+        o.addProperty("animSpeed", this.animSpeed);
+        if (Float.isFinite(this.animTime)) o.addProperty("animTime", this.animTime);
+        if (this.clipName != null) o.addProperty("clipName", this.clipName);
+        o.add("transform", this.transform.toJson());
+        return o;
+    }
+
+    void ensureStateRead() {
         if (this.stateRead) {
             return;
         }
@@ -1794,28 +2131,20 @@ public final class ModelPreview {
             this.visible = bool(o, "visible", this.visible);
             this.follow = bool(o, "follow", this.follow);
             this.showBox = bool(o, "showBox", this.showBox);
-            this.spin = bool(o, "spin", this.spin);
+            if (o.has("profiles") && o.get("profiles").isJsonObject()) this.profiles = o.getAsJsonObject("profiles");
+            readSettings(o);
             this.gpu = bool(o, "gpu", this.gpu);
             this.probe = bool(o, "probe", this.probe);
-            this.spinSpeed = num(o, "spinSpeed", this.spinSpeed);
-            this.distance = num(o, "distance", this.distance);
-            this.alignMode = str(o, "align", this.alignMode);
+            this.anchorScope = str(o, "anchorScope", null);
             this.anchorX = num(o, "anchorX", this.anchorX);
             this.anchorY = num(o, "anchorY", this.anchorY);
             this.anchorZ = num(o, "anchorZ", this.anchorZ);
             this.hasAnchor = bool(o, "hasAnchor", this.hasAnchor);
-            this.parseScale = num(o, "parseScale", this.parseScale);
-            this.objParseScale = num(o, "objParseScale", this.objParseScale);
-            this.mirrorZ = bool(o, "mirrorZ", this.mirrorZ);
-            this.flipV = bool(o, "flipV", this.flipV);
-            this.doubleSided = bool(o, "doubleSided", this.doubleSided);
             this.snapOnLoad = bool(o, "snapOnLoad", this.snapOnLoad);
             this.snapDelay = (int) num(o, "snapDelay", this.snapDelay);
-            this.animate = bool(o, "animate", this.animate);
-            this.animSpeed = num(o, "animSpeed", this.animSpeed);
-            this.animTime = o.has("animTime") && !o.get("animTime").isJsonNull() ? o.get("animTime").getAsFloat() : Float.NaN;
-            this.clipName = o.has("clipName") && !o.get("clipName").isJsonNull() && !o.get("clipName").getAsString().isEmpty()
-                    ? o.get("clipName").getAsString() : null;
+            String mode = str(o, "placeMode", PlacementStore.MODE_FREE);
+            this.placeMode = PlacementStore.MODE_BLOCK.equals(mode) ? PlacementStore.MODE_BLOCK : PlacementStore.MODE_FREE;
+            this.placeGroup = PlacementStore.groupOf(o);
             JsonElement sweep = o.get("animSweep");
             if (sweep != null && sweep.isJsonArray()) {
                 this.sweepTimes.clear();
@@ -1841,9 +2170,9 @@ public final class ModelPreview {
                     // 手改坏了字段就忽略，不影响其它状态
                 }
             }
-            if (o.has("transform") && o.get("transform").isJsonObject()) {
-                this.transform.fromJson(o.getAsJsonObject("transform"));
-            }
+            // 旧版只有顶层参数，即使启动后直接换模型，也先保留上一件的设置。
+            String active = profileKey(this.currentFile, this.shown);
+            if (!active.isEmpty()) this.profiles.add(active, settings());
             if (this.lastDir != null && this.queue.isEmpty()) {
                 scan(Path.of(this.lastDir));
             }
@@ -1854,32 +2183,26 @@ public final class ModelPreview {
 
     /** 写状态文件（命令后调用；文件很小，直接同步写）。 */
     public void save() {
+        if (this.placementId != null) return;
         try {
-            JsonObject o = new JsonObject();
+            JsonObject o = settings();
+            String active = profileKey(this.currentFile, this.shown);
+            if (!active.isEmpty()) this.profiles.add(active, o.deepCopy());
+            o.add("profiles", this.profiles);
             o.addProperty("visible", this.visible);
             o.addProperty("follow", this.follow);
             o.addProperty("showBox", this.showBox);
-            o.addProperty("spin", this.spin);
             o.addProperty("gpu", this.gpu);
             o.addProperty("probe", this.probe);
-            o.addProperty("spinSpeed", this.spinSpeed);
-            o.addProperty("distance", this.distance);
-            o.addProperty("align", this.alignMode);
+            o.addProperty("anchorScope", this.anchorScope);
             o.addProperty("anchorX", this.anchorX);
             o.addProperty("anchorY", this.anchorY);
             o.addProperty("anchorZ", this.anchorZ);
             o.addProperty("hasAnchor", this.hasAnchor);
-            o.addProperty("parseScale", this.parseScale);
-            o.addProperty("objParseScale", this.objParseScale);
-            o.addProperty("mirrorZ", this.mirrorZ);
-            o.addProperty("flipV", this.flipV);
-            o.addProperty("doubleSided", this.doubleSided);
             o.addProperty("snapOnLoad", this.snapOnLoad);
             o.addProperty("snapDelay", this.snapDelay);
-            o.addProperty("animate", this.animate);
-            o.addProperty("animSpeed", this.animSpeed);
-            o.addProperty("animTime", Float.isNaN(this.animTime) ? null : Float.valueOf(this.animTime));
-            o.addProperty("clipName", this.clipName);
+            o.addProperty("placeMode", this.placeMode);
+            o.addProperty("group", this.placeGroup);
             if (!this.sweepTimes.isEmpty()) {
                 // 只在真的排了扫帧时写这个键，普通状态文件保持干净
                 JsonArray sweep = new JsonArray();
@@ -1892,10 +2215,7 @@ public final class ModelPreview {
             o.addProperty("queueIndex", this.queueIndex);
             o.addProperty("currentFile", this.currentFile == null ? null : this.currentFile.toString());
             o.addProperty("shown", this.shown == null ? null : this.shown.toString());
-            o.add("transform", this.transform.toJson());
-            Files.createDirectories(statePath().getParent());
-            Files.writeString(statePath(),
-                    new GsonBuilder().setPrettyPrinting().create().toJson(o), StandardCharsets.UTF_8);
+            PlacementStore.writeJson(statePath(), o);
         } catch (Exception e) {
             ObjLog.warn("预览状态写入失败：{}", e.toString());
         }

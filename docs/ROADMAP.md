@@ -599,3 +599,39 @@ GeckoLib 会发一个四角重合的零面积环，两边都采不到像素。
 | 特殊动作接入 | `AnimationEvent.Kind.INSTRUCTION` + `AnimationBuilder.instruction` / Bedrock `timeline` / BB timeline 通道 | 代码与文件时间轴指令；循环按周期重复；`setTime` 寻时不回放旧事件 |
 
 寻时语义：`AnimationPlayer.setTime` 只重定位事件游标，不回放已经越过的事件。
+
+## 附加完成记录 —— 预览副本持久化（`/objpreview place`）
+
+> 只动 `internal/client/preview`，不碰 `net.objmeshlib.api` 契约，也不是玩法层的方块实体系统：
+> 副本是**渲染期的世界装饰**，没有碰撞、没有 Loot、不参与红石。
+
+| 能力 | 落地形态 | 说明 |
+|------|----------|------|
+| 副本落盘 | `PlacementStore` | `<存档>/data/objmeshlib/<维度名哈希>/<12 位十六进制 id>/placement.json` + `assets/placed/…`；多人走 `config/objmeshlib/servers/<服务器 ip 哈希>/`；`unplace` 改名成 `.removed-<id>` 保留，不递归删存档目录 |
+| 双放置模式 | `place [free\|block]` | 模式随每条副本落盘。`free` = 原样世界坐标；`block` = `snap(x,y,z) = (floor(x)+0.5, floor(y), floor(z)+0.5)`，幂等且负坐标正确，重启后仍贴方块网格 |
+| 结构组 | `group` / `groups` / `movegroup` / `removegroup` / `retag` | 多方块结构一批件当一个东西摆。**组只是 settings 里的标签**（不进目录名、不参与路径），限长 48、去控制字符、比较不分大小写；`block` 副本整组平移后重新贴格心 |
+| 角色模型 | 随 `settings()` 快照持久 | `animate` / `animSpeed` / `animTime` / `clipName` 一起进记录，副本重进世界后继续播内嵌动画或定格到指定帧；**不做**绑定实体跟随、不做多剪辑状态机（定案为静态摆在场景里） |
+| 渲染接线 | `RenderLevelStageEvent.Stage.AFTER_PARTICLES` | `WorldPlacements` 按维度持有实例，每帧 `drawPlacement` → `updateAnimation`；副本强制 CPU 提交（`gpuBuffers(false)`），几何 id 带 `placed/<副本号>/` 故同文件多副本各自解析 |
+| 旧记录兼容 | `modeOf` / `groupOf` | 缺 `placeMode` 读成 `free`、缺 `group` 读成散件；标量按字符串收下，对象/数组这类读不出的形状丢弃而不抛，不让一条坏记录带崩整份存档 |
+
+### 验证
+
+**离线**：`tools\place-check.ps1` 跑 59 条断言（吸附、模式、归组、平移、依赖随件、逃逸路径与越界拒绝、`staging` 失败清理），尾行 `[place] failed=0 result=ok`；
+`tools\objtools.ps1 selftest` 并到 126 条（126 passed / 0 failed）；`.ref\dev.ps1 jar` 与 `assemble` 通过。
+
+**真机两个独立会话**（12/29，`runs/saves/preview`，NeoForge 21.1.265 + ObjMeshLib 1.4.1，驱动脚本 `.ref\placedrv.ps1`）。
+取证走库自带 dev 客户端的本机网页面板入口 `POST /api/cmd` —— 它与 O 键界面、聊天命令共用同一份
+`PreviewCommands` 白名单分派，所以是同一套代码路径；两轮之间靠关闭客户端窗口触发原版「Saving worlds」
+收尾（比断线重连更强：进程真的换了一个）。逐条结果落在 `.ref\tmp\place-evidence\evidence-{record,verify}.json`。
+
+| 会话 | 断言 | 事实 |
+|------|------|------|
+| record | 14 PASS / 0 FAIL | `group kit_gate` 后放三件：两件 `place block`、一件 `place free`（`bench.bbmodel` 定格 `prep @0.5s`）；`movegroup 3 0 2` 后三件各自精确位移 (3,0,2)，`block` 两件仍落格心（`x%1=0.5 y%1=0 z%1=-0.5`，负 z 正确） |
+| verify | 38 PASS / 0 FAIL | 重进同一存档列出**同样三个编号**，坐标＝上次平移后的值，`loaded=true / failed=0`；`retag <编号> kit_gate2` 后 `groups kit_gate2` 只含 1 件，`movegroup -3 0 -2 kit_gate2` 把它精确搬回而另两件一动没动；`unplace` 后清单剩 2 件、目录改名 `.removed-<编号>` 保留 |
+
+同一轮还把存档目录树直接扫了一遍：`assets/placed/models/block/foo.obj`（764B，两件副本哈希相同
+`5B8E3C70…`）连 `foo.mtl`（43B）和 `assets/placed/textures/block/foo_tex.png`（225B）一起随件——
+`mtllib` / `map_Kd` 依赖是真拷进存档，不是回头引用原始路径；`bench.bbmodel` 那份 `placement.json` 里
+`animate=true / animTime=0.5 / clipName=prep / placeMode=free / group=kit_gate` 全部还原，而更早放的两件
+`block` 副本因为当时还没 `clip` / `atime` 过，记录里根本没有 `clipName` / `animTime` 键——旧形状照读不误；
+`.placing-*` 遗留 0 个。

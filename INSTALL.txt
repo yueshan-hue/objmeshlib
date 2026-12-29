@@ -1,19 +1,19 @@
-ObjMeshLib 1.4.0 快速安装
+ObjMeshLib 1.4.1 快速安装
 =========================
 
 运行期（普通玩家）：
-  将 objmeshlib-1.4.0.jar 放入 .minecraft/mods 即可。
+  将 objmeshlib-1.4.1.jar 放入 .minecraft/mods 即可。
   需 Minecraft 1.21.1 + NeoForge 21.1.0+。
 
 开发期（模组作者）：
-  1. 把 objmeshlib-1.4.0.jar 复制到你工程的 libs/ 目录；
+  1. 把 objmeshlib-1.4.1.jar 复制到你工程的 libs/ 目录；
   2. build.gradle 添加 compileOnly + runtimeOnly（flatDir）依赖；
   3. neoforge.mods.toml 声明 objmeshlib 为 required dependency。
   详细步骤见「接入教程.md」§3。
 
 IDE 看源码：
-  将 objmeshlib-1.4.0-sources.jar 挂为库的 source attachment。
-  不想跳源码时，解压 objmeshlib-1.4.0-javadoc.jar 直接开 index.html 看离线 API 文档。
+  将 objmeshlib-1.4.1-sources.jar 挂为库的 source attachment。
+  不想跳源码时，解压 objmeshlib-1.4.1-javadoc.jar 直接开 index.html 看离线 API 文档。
 
 说明：
   库本身不注册方块/物品/模型，生产包不含玩法界面或聊天命令；
@@ -28,5 +28,13 @@ IDE 看源码：
   用浏览器打开该完整地址即可（仅绑 127.0.0.1，令牌见客户端日志或
   config/objmeshlib_preview_web.json）。不想启用可在该配置文件里写
   "enabled": false 后重启客户端。详见 README.md 与接入教程.md §13.2.1 / §13.2.2。
+
+  1.4.1 起，预览里摆好的模型可以用 place 存成「世界副本」：O 键界面往下滚的「放方块格 /
+  放自由位 / 副本 / 归组」按钮、网页面板的「世界副本」卡片和 /objpreview place，
+  三个入口走同一套命令白名单。副本连 MTL 与 PNG 一起写进
+  存档的 data/objmeshlib/，重进世界自动还原；free 走原样世界坐标，block 吸附方块格心，
+  group / groups / movegroup / removegroup / retag 可把多方块结构一批件当一个东西摆。
+  副本只是渲染期的世界装饰，没有碰撞、没有 Loot、不参与红石；
+  移除走改名保留（.removed-<编号>），不会递归删存档目录。
 
 GitHub：https://github.com/yueshan-hue/objmeshlib

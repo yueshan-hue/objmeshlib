@@ -17,6 +17,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.objmeshlib.api.ObjParseException;
 import net.objmeshlib.api.ObjParseOptions;
 import net.objmeshlib.internal.bb.BbTextureStore;
+import net.objmeshlib.internal.client.preview.PlacementStoreChecks;
 import net.objmeshlib.internal.obj.LooseObjLoader;
 import net.objmeshlib.api.anim.AnimationClip;
 import net.objmeshlib.api.anim.AnimationPlayer;
@@ -106,6 +107,11 @@ final class SelfTest {
             vanillaJsonElementAnimation(env, packRoot);
         } finally {
             env.close();
+        }
+        // 放置副本的落盘层探针坐在被测包里（同一个 package），这里只负责把它的结果并进同一份计数：
+        // 不能出现 selftest 绿着而 placement.json 读回坏掉的情况。探针也自带 main()，想单跑用 place-check.ps1。
+        for (PlacementStoreChecks.Finding finding : PlacementStoreChecks.run(work.resolve("placement-probe"))) {
+            check(finding.name(), finding.pass(), finding.detail());
         }
         line("passed", this.passed);
         line("failed", this.failed);

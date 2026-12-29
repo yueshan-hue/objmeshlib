@@ -180,6 +180,38 @@ public final class PreviewScreen extends Screen {
         y += ROW;
         toggle("跟随", "follow", "follow", x, y, w / 2 - 2);
         addBtn("固定位置", x + w / 2 + 2, y, w / 2 - 2, () -> run("here"));
+        y += ROW;
+        // 放置模式由操作者当场选：方块格适合对着建筑比尺寸，自由位适合摆场景
+        int placeThird = (w - 8) / 3;
+        addBtn("放方块格", x, y, placeThird, () -> run("place block"));
+        addBtn("放自由位", x + placeThird + 4, y, placeThird, () -> run("place free"));
+        Button copies = addBtn("副本", x + 2 * (placeThird + 4), y, placeThird, () -> run("placements"));
+        this.stateUpdaters.add(() -> copies.setMessage(Component.literal(
+                "副本 " + arr(this.state, "placements").size() + "·" + str(this.state, "placeMode", "free"))));
+        y += ROW;
+        // 结构组：多方块结构先起个名，后面几件 place 自动带组，整组平移 / 移除只用一条命令
+        EditBox group = input(x, y, w - 122, str(this.state, "placeGroup", ""), "结构组名");
+        group.setHint(Component.literal("结构组名（空＝散件）"));
+        addBtn("归组", x + w - 118, y, 56, () -> run("group " + group.getValue()));
+        addBtn("清组", x + w - 56, y, 56, () -> run("group clear"));
+        y += ROW;
+        addBtn("整组+1X", x, y, placeThird, () -> run("movegroup 1 0 0"));
+        addBtn("整组-1X", x + placeThird + 4, y, placeThird, () -> run("movegroup -1 0 0"));
+        Button groups = addBtn("组", x + 2 * (placeThird + 4), y, placeThird, () -> run("groups"));
+        this.stateUpdaters.add(() -> groups.setMessage(Component.literal(
+                "组 " + groupCount() + (str(this.state, "placeGroup", "").isEmpty() ? "" : "·" + str(this.state, "placeGroup", "")))));
+    }
+
+    /** 当前维度里出现了多少个不同的组（散件不算）。 */
+    private int groupCount() {
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        for (JsonElement element : arr(this.state, "placements")) {
+            String name = str(element.getAsJsonObject(), "group", "");
+            if (!name.isEmpty()) {
+                names.add(name.toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        return names.size();
     }
 
     private int queueIndex(int slot) {

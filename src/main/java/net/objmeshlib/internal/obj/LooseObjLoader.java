@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /** 磁盘预览只替换材质和贴图查找逻辑，几何和 MTL 数值仍走资源包解析器。 */
 @ApiStatus.Internal
@@ -25,11 +26,18 @@ public final class LooseObjLoader {
     private final Path directory;
     private final Path root;
     private final BbTextureStore textures;
+    private final Consumer<Path> dependency;
     private final Map<Path, ResourceLocation> resolved = new HashMap<>();
 
-    private LooseObjLoader(Path directory, BbTextureStore textures) {
+    private LooseObjLoader(Path directory, BbTextureStore textures, Consumer<Path> dependency) {
         this.directory = directory;
         this.textures = textures;
+        this.dependency = dependency;
+        this.root = assetRoot(directory);
+    }
+
+    /** 保存模型副本时沿用解析器的目录边界和相对路径。 */
+    public static Path assetRoot(Path directory) {
         // 允许标准资源包的 models/ 引用同一命名空间的 textures/。
         Path base = directory;
         for (Path p = directory; p.getParent() != null; p = p.getParent()) {
@@ -39,13 +47,18 @@ public final class LooseObjLoader {
                 break;
             }
         }
-        this.root = base;
+        return base;
     }
 
     public static ObjGeometry parse(Path file, ResourceLocation id, ObjParseOptions options,
                                     BbTextureStore textures) throws IOException {
+        return parse(file, id, options, textures, ignored -> {});
+    }
+
+    public static ObjGeometry parse(Path file, ResourceLocation id, ObjParseOptions options,
+                                    BbTextureStore textures, Consumer<Path> dependency) throws IOException {
         Path obj = file.toRealPath();
-        LooseObjLoader loader = new LooseObjLoader(obj.getParent(), textures);
+        LooseObjLoader loader = new LooseObjLoader(obj.getParent(), textures, dependency);
         try (var reader = Files.newBufferedReader(obj)) {
             return ObjParser.parse(id, reader, options, loader::loadMaterials);
         }
@@ -62,6 +75,7 @@ public final class LooseObjLoader {
             }
             MtlParser parser = new MtlParser((obj, path) -> texture(mtl.getParent(), path));
             try (var reader = Files.newBufferedReader(mtl)) {
+                dependency.accept(mtl);
                 parser.parse(id, id, reader);
                 result.putAll(parser.materials());
             } catch (IOException | IllegalArgumentException | ObjParseException e) {
@@ -86,7 +100,10 @@ public final class LooseObjLoader {
             ObjLog.warn("预览找不到本地 PNG 贴图 {} (来自 {})", raw, mtlDir);
             return null;
         }
-        return resolved.computeIfAbsent(png, textures::registerExternal);
+        return resolved.computeIfAbsent(png, path -> {
+            dependency.accept(path);
+            return textures.registerExternal(path);
+        });
     }
 
     /** 外部文件里的路径不能越过模型目录或资源包命名空间，也不跟随指向外部的链接。 */

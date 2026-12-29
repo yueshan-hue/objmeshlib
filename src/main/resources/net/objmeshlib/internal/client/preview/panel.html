@@ -43,6 +43,8 @@ label.field span{font-size:11px;color:var(--dim)}
 .list .empty{padding:10px;color:var(--dim);text-align:center}
 pre{margin:0;white-space:pre-wrap;word-break:break-all;font-size:11.5px;color:#c9d6e6}
 .summary{font-size:12px;color:var(--fg);background:var(--bg);border:1px solid var(--edge);border-radius:5px;padding:7px 9px}
+.grid .wide{grid-column:1/-1}
+.wide>.body{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px;align-items:start}
 .shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:6px;max-height:200px;overflow:auto}
 .shots a{display:block;border:1px solid var(--edge);border-radius:5px;overflow:hidden;background:var(--bg);text-decoration:none;color:var(--dim);font-size:10px}
 .shots img{width:100%;height:62px;object-fit:contain;display:block;background:#0b0e12}
@@ -170,6 +172,49 @@ pre{margin:0;white-space:pre-wrap;word-break:break-all;font-size:11.5px;color:#c
       <div class="shots" id="shots"><div class="empty muted">暂无截图</div></div>
     </div>
   </section>
+
+  <!-- 世界副本：与 O 键界面、聊天命令同一份白名单分派 -->
+  <section class="card wide">
+    <h2>世界副本（place / group）</h2>
+    <div class="body">
+      <div>
+        <div class="row">
+          <button data-cmd="place block" class="primary">放方块格</button>
+          <button data-cmd="place free">放自由位</button>
+        </div>
+        <div class="row">
+          <button data-cmd="placements">刷新清单</button>
+          <button data-cmd="groups">各组件数</button>
+        </div>
+        <div class="summary mono" id="placeScope">未进入世界</div>
+      </div>
+      <div>
+        <div class="row">
+          <label class="field"><span>结构组（空＝散件，可含空格）</span>
+            <div class="row"><input type="text" id="placeGroup"><button data-cmd="group {v}" data-from="placeGroup">归组</button><button data-cmd="group clear">清组</button></div>
+          </label>
+        </div>
+        <div class="row">
+          <label class="field"><span>整组平移（dx dy dz）</span>
+            <div class="row"><input type="text" id="shift" placeholder="1 0 0"><button data-cmd="movegroup {v}" data-from="shift">平移</button></div>
+          </label>
+        </div>
+        <div class="row">
+          <label class="field"><span>组名（留空＝沿用当前组）</span>
+            <div class="row"><input type="text" id="dropGroup"><button data-cmd="removegroup" data-from="dropGroup" data-opt="true">整组移除</button></div>
+          </label>
+        </div>
+      </div>
+      <div>
+        <div class="list" id="placements" style="max-height:170px"><div class="empty">尚未进入世界或还没有副本</div></div>
+        <div class="row">
+          <input type="text" id="dropId" placeholder="点上面的副本填编号">
+          <button data-cmd="unplace {v}" data-from="dropId">移除该件</button>
+          <button data-cmd="retag {v} clear" data-from="dropId">退回散件</button>
+        </div>
+      </div>
+    </div>
+  </section>
 </div>
 
 <div class="bottom">
@@ -238,6 +283,20 @@ function renderClips(clips){
 function renderToggles(s){
   document.querySelectorAll('[data-toggle]').forEach(b=>b.classList.toggle('on',!!s[b.dataset.toggle]));
 }
+let pickedId=null;
+function renderPlacements(items){
+  const box=$('placements');
+  if(!items || !items.length){ box.innerHTML='<div class="empty">尚未进入世界或还没有副本</div>'; return; }
+  box.innerHTML='';
+  for(const it of items){
+    const d=document.createElement('div');
+    d.className='item'+(it.id===pickedId?' cur':'');
+    d.textContent=(it.failed?'✕ ':(it.loaded?'':'… '))+it.label;
+    d.title=it.id+(it.group?' · 组 '+it.group:'')+' · '+it.mode;
+    d.onclick=()=>{ pickedId=it.id; $('dropId').value=it.id; renderPlacements(state&&state.placements); };
+    box.appendChild(d);
+  }
+}
 function render(s){
   const previous=state;
   state=s;
@@ -257,7 +316,13 @@ function render(s){
   fill('aspeed', s.animSpeed);
   fill('atime', Number.isFinite(s.animTime) ? s.animTime : '');
   fill('snapDelay', s.snapDelay); fill('parseScale', s.parseScale);
+  fill('placeGroup', s.placeGroup);
+  const copies=s.placements||[];
+  const bad=copies.filter(x=>x.failed).length;
+  $('placeScope').textContent=(s.placementScope||'未进入世界')+' · 副本 '+copies.length+' 件'
+    +(bad?' · 加载失败 '+bad:'')+(s.placeMode==='block'?' · 默认贴格':' · 默认自由坐标');
   renderToggles(s);
+  if(!previous || JSON.stringify(previous.placements)!==JSON.stringify(s.placements)) renderPlacements(s.placements);
   if(!previous || JSON.stringify(previous.queue)!==JSON.stringify(s.queue)) renderQueue(s.queue);
   if(!previous || previous.currentClip!==s.currentClip || JSON.stringify(previous.clips)!==JSON.stringify(s.clips)) renderClips(s.clips);
   const log=$('log');
@@ -302,8 +367,10 @@ document.addEventListener('click',ev=>{
   let cmd=b.dataset.cmd;
   if(b.dataset.from){
     const v=val(b.dataset.from);
-    if(cmd.includes('{v}') && !v){ toast('请先填写 '+b.dataset.from); return; }
-    cmd=cmd.replace('{v}',()=>v);
+    if(cmd.includes('{v}')){
+      if(!v && !b.dataset.opt){ toast('请先填写 '+b.dataset.from); return; }
+      cmd=cmd.replace('{v}',()=>v).trim();
+    }
   }
   send(cmd);
 });

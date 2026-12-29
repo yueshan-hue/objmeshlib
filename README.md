@@ -12,7 +12,7 @@
 
 > [项目仓库](https://github.com/yueshan-hue/objmeshlib) · [下载已发布版本](https://github.com/yueshan-hue/objmeshlib/releases/latest)
 >
-> [1.4.0 发布说明](https://github.com/yueshan-hue/objmeshlib/releases/tag/v1.4.0) · [下载 objmeshlib-1.4.0.jar](https://github.com/yueshan-hue/objmeshlib/releases/download/v1.4.0/objmeshlib-1.4.0.jar)
+> [1.4.1 发布说明](https://github.com/yueshan-hue/objmeshlib/releases/tag/v1.4.1) · [下载 objmeshlib-1.4.1.jar](https://github.com/yueshan-hue/objmeshlib/releases/download/v1.4.1/objmeshlib-1.4.1.jar)
 > 将主 jar 放入 `mods/`，升级时先移出旧版。进入世界后按 **O** 打开模型预览。
 
 面向 **NeoForge 1.21.1 / Minecraft 1.21.1 / Java 21** 的轻量底层 **OBJ / Blockbench `.bbmodel`**
@@ -42,7 +42,9 @@
   新增一种文件格式只需实现该接口并 `ObjMeshLib.registerParser(...)`，不改库核心
 - 模型预览：聊天命令 `/objpreview` 仅 `!FMLEnvironment.production` 注册（浏览、定格动画、截帧、诊断网格）；
   配套 **O 键游戏内操控界面**（不暂停游戏的左侧窄栏，dev 与生产包均可用）与本机网页控制面板
-  （只绑 `127.0.0.1`、需 128 bit 随机令牌，可在配置文件关闭），三者共用同一状态与命令分派
+  （只绑 `127.0.0.1`、需 128 bit 随机令牌，可在配置文件关闭），三者共用同一状态与命令分派；
+  `place` 可把当前模型连 MTL / PNG 依赖存成**世界副本**（写进存档 `data/objmeshlib/`，重进世界自动还原，
+  支持 free / block 两种落位与结构组整组平移；只是渲染期装饰，无碰撞无 Loot）
 
 > **接入方式**：库自身不注册任何模型 / 方块 / 物品，也不扫描命名空间。所有模型由调用方在
 > 自己的客户端初始化里显式登记：`ObjMeshLib.register(ResourceLocation)`（id 就是资源包真实
@@ -99,7 +101,7 @@
 | 目的 | 命令 |
 |---|---|
 | 编译 | `.\.ref\dev.ps1 compileJava` |
-| 打库 jar（产物 `build/libs/objmeshlib-1.4.0.jar`） | `.\.ref\dev.ps1 jar` |
+| 打库 jar（产物 `build/libs/objmeshlib-1.4.1.jar`） | `.\.ref\dev.ps1 jar` |
 | 出发布三件（jar + `-sources.jar` + `-javadoc.jar`） | `.\.ref\dev.ps1 assemble` |
 | 完整构建并打包发布 ZIP | `.\.ref\dev.ps1 build releaseZip` |
 | 起客户端（生产内容为空，仅跑测试存档；开发环境另挂 `/objpreview` 预览命令，全环境均启 O 键操控界面与本机回环预览面板） | `.\run-client.ps1` |
@@ -166,13 +168,19 @@ close 的 0.5/1.0s 逐一定格，五个相位的 `lid` 骨骼欧拉角/位移�
 库类挂在无头 `ResourceManager` 上过真实解析链（秒级，不起客户端、不建 GL 上下文）；
 同一套判据另有一个 stdio JSON-RPC 门面 `tools\mcp-server.cmd`，让外部 AI 能按结构体调
 `inspect_model` / `sample_animation` / `verify_pack` / `compare_assets` 等 8 个工具做模型动画校核。
-回归两条通路：`tools\objtools.ps1 selftest`（26 条）与 `tools\mcp-smoke.ps1`（起一次真实 MCP 会话，
+回归两条通路：`tools\objtools.ps1 selftest`（126 条，含放置落盘 59 条）与 `tools\mcp-smoke.ps1`（起一次真实 MCP 会话，
 22 条断言）。工具层自身的口径与坑位记在 `tools/README.md`。
 
 **1.4.0 工作区验收**（12/29）在 NeoForge 21.1.265 的单人测试存档副本中完成。
 O 键面板通过了目录扫描、候选切换、命令框回车、滚动与复位、动画定格和关闭检查。
 同一路径替换 PNG 并重载后，OBJ 模型贴图由粉色变为绿色。开发命令、网页接口、攻击连招与事件分派均已验证。
 这次测试检查的是事件类型、顺序和回调，具体的粒子、音效和伤害仍由使用方实现。
+
+**1.4.1 工作区验收**（12/29）用库自带 dev 客户端跑了**两个独立进程**的副本取证：第一轮归组放三件
+（两件 `block` + 一件定格 `prep @0.5s` 的 `.bbmodel`）后整组平移 (3,0,2)，第二轮重进同一存档核对
+编号、坐标、落位模式与组名，再走 `retag` / 限定组 `movegroup` / `unplace`。两轮 14 + 38 条断言全绿，
+磁盘侧同时核到依赖随件与旧记录缺键兼容。逐条记录见 `docs/ROADMAP.md`「预览副本持久化」一节
+与 `.ref/tmp/place-evidence/`。
 
 **直接预览本地模型**　进入世界后按 `O`，在「模型」页粘贴文件或目录路径，点击「打开」。
 支持 OBJ、BBModel、Geo JSON 和原版模型 JSON。OBJ 按 `mtllib` 与 `map_Kd` 读取本地 MTL 和 PNG。
@@ -223,6 +231,27 @@ O 键面板通过了目录扫描、候选切换、命令框回车、滚动与复
 ## 许可
 
 MIT（见 `src/main/resources/META-INF/neoforge.mods.toml`）。
+
+## 1.4.1 新增
+
+只动 `internal/client/preview` 与 `internal/obj`，`net.objmeshlib.api.*` 契约零改动；
+副本是**渲染期的世界装饰**，没有碰撞、没有 Loot、不参与红石，不是玩法层的方块实体系统。
+
+- **世界副本落盘**：`place [free|block] [x y z]` 把当前模型连 `mtllib` / `map_Kd` 引用的 MTL 和 PNG 一起
+  写进 `<存档>/data/objmeshlib/<维度名哈希>/<12 位十六进制 id>/`（联机走 `config/objmeshlib/servers/<服务器 ip 哈希>/`），
+  重进世界自动还原；`placements` 列编号，`unplace <编号>` 移除并把目录改名 `.removed-<id>` 保留，不递归删存档。
+- **双落位模式**：`free` = 原样世界坐标；`block` = `snap(x,y,z) = (floor(x)+0.5, floor(y), floor(z)+0.5)`，
+  幂等且负坐标正确，重启后仍贴方块网格；模式随每条副本落盘。
+- **结构组**：`group` / `groups` / `movegroup <dx dy dz> [名字]` / `removegroup` / `retag`，
+  多方块结构一批件当一个东西摆；组只是 settings 里的标签（不进目录名、不参与路径），限长 48、比较不分大小写。
+- **每副本动画快照**：`animate` / `animSpeed` / `animTime` / `clipName` 随记录落盘，副本各自续播或定格；
+  **不做**绑定实体跟随、不做多剪辑状态机。
+- **三个入口同源**：O 键界面新增「放方块格 / 放自由位 / 副本 / 归组 / 整组平移」控件，网页面板新增「世界副本」卡片，
+  与聊天命令共用 `PreviewCommands` 白名单和 `ModelPreview` 状态；`LooseObjLoader` 新增 `assetRoot()` 与依赖回调，
+  保存副本时沿用解析器的目录边界与相对路径。
+- **旧记录兼容**：缺 `placeMode` 读成 `free`、缺 `group` 读成散件；读不出的字段形状丢弃而不抛，
+  不让一条坏记录带崩整份存档。
+- **离线校核**：新增 `tools\place-check.ps1`（`PlacementStoreChecks` 借库的包私有类跑 59 条断言）。
 
 ## 1.4.0 新增
 

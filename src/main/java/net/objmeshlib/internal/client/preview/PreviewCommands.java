@@ -11,6 +11,7 @@ import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.Vec3;
 import net.objmeshlib.api.mesh.ObjGeometry;
 import org.jetbrains.annotations.Nullable;
 
@@ -49,6 +50,8 @@ public final class PreviewCommands {
             "gpu", "probe", "reload", "info", "ps", "flipz", "flipv", "ds", "mesh",
             "snap", "snapauto", "snapdelay",
             "anim", "clips", "clip", "aspeed", "atime", "asweep",
+            "place", "placements", "unplace",
+            "group", "groups", "movegroup", "removegroup", "retag",
     };
 
     private static final String HELP = """
@@ -75,6 +78,17 @@ public final class PreviewCommands {
                           ⑤黄方块(纯原版cutout) ⑥青整模(solid) ⑦洋红整模(自持缓冲直传) ⑧白整模(正常路径)
             截帧：snap [帧数]      把当前帧存成 run/screenshots/objpreview-NNN.png（不等桌面截图）
                   snapauto [on|off]  每次装载模型后自动截一帧；snapdelay <帧数> 改延迟
+            放置：place [free|block] [x y z]  把当前模型连贴图存成世界副本（重启仍在）
+                          free = 原样世界坐标，block = 吸附到方块格心；不带参数沿用上次的选择
+                  placements          列出当前维度已放置的副本与编号
+                  unplace <编号>      移除一份副本（存档里的目录改名保留，可手动恢复）
+            结构组（多方块结构一批件当一个东西摆）：
+                  group <名字|clear>  设后续 place 的默认归组，名字可含空格
+                  groups [名字]       列出各组件数；给名字则列出该组每件
+                  movegroup <dx dy dz> [名字]  整组平移，block 副本平移后重新贴格心
+                  removegroup [名字]  整组移除（同样改名保留）
+                  retag <编号> <名字|clear>    把已放的件归入某组或退回散件
+                          名字省略时沿用 group 设的当前组；组只在同一维度内生效
             开关改动会自动重解析当前文件；状态存 config/objmeshlib_preview.json""";
 
     private PreviewCommands() {
@@ -235,6 +249,51 @@ public final class PreviewCommands {
                         : (float) needDouble(tk, 0, "秒"));
             }
             case "asweep" -> preview.scheduleSweep(numberList(tk));
+            case "place" -> {
+                String mode = null;
+                List<String> rest = tk;
+                if (!rest.isEmpty()) {
+                    String first = rest.get(0).toLowerCase(Locale.ROOT);
+                    if (first.equals("free") || first.equals("block")) {
+                        mode = first;
+                        rest = rest.subList(1, rest.size());
+                    }
+                }
+                Vec3 at = null;
+                if (rest.size() >= 3) {
+                    at = new Vec3(needDouble(rest, 0, "x"), needDouble(rest, 1, "y"), needDouble(rest, 2, "z"));
+                } else if (!rest.isEmpty()) {
+                    throw new IllegalArgumentException("place 的参数是 [free|block] [x y z]");
+                }
+                yield preview.place(mode, at);
+            }
+            case "placements" -> preview.placements();
+            case "unplace" -> {
+                require(tk, 1, "编号");
+                yield preview.unplace(tk.get(0).toLowerCase(Locale.ROOT));
+            }
+            case "group" -> preview.setPlaceGroup(join(tk, 0));
+            case "groups" -> preview.groups(join(tk, 0));
+            case "movegroup" -> {
+                require(tk, 3, "dx dy dz");
+                Vec3 delta = new Vec3(needDouble(tk, 0, "dx"), needDouble(tk, 1, "dy"), needDouble(tk, 2, "dz"));
+                String name = groupArg(tk, 3, preview.placeGroup());
+                if (name.isEmpty()) {
+                    throw new IllegalArgumentException("没给组名，也没设过默认组：group <名字>");
+                }
+                yield preview.moveGroup(name, delta);
+            }
+            case "removegroup" -> {
+                String name = groupArg(tk, 0, preview.placeGroup());
+                if (name.isEmpty()) {
+                    throw new IllegalArgumentException("没给组名，也没设过默认组：removegroup <名字>");
+                }
+                yield preview.removeGroup(name);
+            }
+            case "retag" -> {
+                require(tk, 1, "编号");
+                yield preview.retag(tk.get(0).toLowerCase(Locale.ROOT), tk.size() > 1 ? join(tk, 1) : "");
+            }
             default -> HELP;
         };
     }
@@ -370,6 +429,27 @@ public final class PreviewCommands {
             out.add((float) needDouble(tk, i, "秒数"));
         }
         return out;
+    }
+
+    /**
+     * 组名参数：从 {@code from} 起的全部词重新拼回去，所以带空格的组名不必加引号；
+     * 一个也没给就沿用 {@code group} 设的当前组（摆结构时连发几条命令不必重复打名字）。
+     */
+    private static String groupArg(List<String> tk, int from, String fallback) {
+        String joined = join(tk, from);
+        return joined.isEmpty() ? fallback : joined;
+    }
+
+    /** 把 {@code from} 之后的词用单空格拼回一个名字（{@link #tokens} 的反向）。 */
+    private static String join(List<String> tk, int from) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < tk.size(); i++) {
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(tk.get(i));
+        }
+        return sb.toString().trim();
     }
 
     private static void require(List<String> tk, int count, String name) {
